@@ -2,6 +2,8 @@
 #include <sstream>
 #include <fstream>
 #include <functional>
+#include <cstring>
+#include <vector>
 
 #include <RoxApp/RoxApp.h>
 
@@ -78,7 +80,7 @@ private:
 
 #ifdef _WIN32
 		fopen_s(&file, path, "rb");
-#elif defined(__linux__)
+#else
 		file = fopen(path, "rb");
 #endif
 
@@ -148,11 +150,15 @@ private:
 
 		bool load_using_mesh = true;
 
-		RoxLogger::log() << "App Path: " << RoxSystem::getAppPath() << "\n";
+		const char* app_path = RoxSystem::getAppPath();
+		RoxLogger::log() << "App Path: " << (app_path ? app_path : "") << "\n";
 
 		if (load_using_mesh)
 		{
-			RoxResources::setResourcesPath("D:/Dev/p2p-game-sample/cube_test_cmake/resources/");
+			std::string resources_path = (app_path && app_path[0])
+				? (std::string(app_path) + "resources/")
+				: "resources/";
+			RoxResources::setResourcesPath(resources_path.c_str());
 
 			RoxScene::mesh::register_load_function(RoxScene::mesh::load_nms);
 			if (!m_mesh.load("spaceship.nms"))
