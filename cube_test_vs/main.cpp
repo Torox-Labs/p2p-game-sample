@@ -139,6 +139,14 @@ private:
 		RoxRender::setClearDepth(1.0f);
 		RoxRender::DepthTest::enable(RoxRender::DepthTest::LESS);
 
+		RoxResources::setResourcesPath("D:/Dev/p2p-game-sample/cube_test_vs/resources/");
+		
+		RoxScene::mesh::register_load_function(RoxScene::mesh::load_nms);
+		if (!m_mesh.load("cottage_obj.nms"))
+		{
+			std::cerr << "Failed to load NMS mesh file." << std::endl;
+			return;
+		}
 		bool load_using_mesh = true;
 
 		if (load_using_mesh)
@@ -185,8 +193,7 @@ private:
 		
 		RoxRender::setModelViewMatrix(mv);
 
-
-		//m_shader.bind();
+		m_shader.bind();
 		m_mesh.draw();
 		//m_shader.unbind();
 
@@ -227,11 +234,54 @@ private:
 
 	void onKeyDown(unsigned int key, bool pressed) override
 	{
-		RoxLogger::log() << "key " << key << " " << pressed << "\n";
+		//RoxLogger::log() << "key " << key << " " << pressed << "\n";
+		RoxLogger::log() << "key " << key << "\n";
 
 		if ((key == ::RoxInput::KEY_BACK || key == ::RoxInput::KEY_ESCAPE) && pressed) {
 			finish();
 		}
+
+		if (key == ::RoxInput::KEY_W && pressed)
+		{
+			RoxLogger::log() << "W pressed\n";
+
+			RoxMath::Quaternion q = m_mesh.get_rot();
+			RoxMath::AngleRad pitch = q.getEuler().getPitch();
+			RoxLogger::log() << "Pitch Value: " << pitch.value << "\n";
+			RoxLogger::log() << "Pitch Deg: " << pitch.getDeg() << "\n";
+			RoxLogger::log() << "Pitch Rad: " << pitch.getRad() << "\n";
+
+			float new_pitch = pitch.getRad() + 0.0001f;
+			if (new_pitch > 360.0f)
+				new_pitch = 0.0f;
+			RoxLogger::log() << "New Pitch Value: " << new_pitch << "\n";
+
+			q = RoxMath::Quaternion(0, new_pitch, 0);
+
+			m_mesh.set_rot(q);
+		}
+
+		if (key == ::RoxInput::KEY_S && pressed) {
+			RoxLogger::log() << "S pressed\n";
+
+			RoxMath::Vector3 scale = m_mesh.get_scale();
+
+			RoxLogger::log() << "Rotation Value: " << scale.x << "\n";
+			RoxLogger::log() << "Rotation Deg: " << scale.y << "\n";
+			RoxLogger::log() << "Rotation Rad: " << scale.z << "\n";
+
+			float new_scale = scale.x + 0.0001f;
+
+			RoxLogger::log() << "New Rotation Value: " << new_scale << "\n";
+			m_mesh.set_scale(RoxMath::Vector3(new_scale, scale.y, scale.z));
+
+			RoxLogger::log() << "New Rotation Value: " << m_mesh.get_scale().x << "\n";
+			RoxLogger::log() << "New Rotation Value: " << m_mesh.get_scale().y << "\n";
+			RoxLogger::log() << "New Rotation Value: " << m_mesh.get_scale().z << "\n";
+
+
+		}
+		
 	}
 
 	void onMouseScroll(int dx, int dy) override

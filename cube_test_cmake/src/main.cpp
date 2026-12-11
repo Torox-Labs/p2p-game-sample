@@ -2,6 +2,8 @@
 #include <sstream>
 #include <fstream>
 #include <functional>
+#include <cstring>
+#include <vector>
 
 #include <RoxApp/RoxApp.h>
 
@@ -20,6 +22,8 @@
 
 #include <RoxFormats/RoxTruevisionGraphicsAdapter.h>
 #include <RoxFormats/RoxMesh.h>
+
+#include "RoxSystem/RoxSystem.h"
 
 
 class testCube : public RoxApp::RoxApp
@@ -76,7 +80,7 @@ private:
 
 #ifdef _WIN32
 		fopen_s(&file, path, "rb");
-#elif defined(__linux__)
+#else
 		file = fopen(path, "rb");
 #endif
 
@@ -133,6 +137,8 @@ private:
 		return true;
 	}
 
+
+
 	void onInit() override
 	{
 		RoxLogger::log() << "Init\n";
@@ -144,19 +150,62 @@ private:
 
 		bool load_using_mesh = true;
 
+		const char* app_path = RoxSystem::getAppPath();
+		RoxLogger::log() << "App Path: " << (app_path ? app_path : "") << "\n";
+
 		if (load_using_mesh)
 		{
-			RoxResources::setResourcesPath("D:/Dev/p2p-game-sample/cube_test_vs/resources/");
+			std::string resources_path = (app_path && app_path[0])
+				? (std::string(app_path) + "resources/")
+				: "resources/";
+			RoxResources::setResourcesPath(resources_path.c_str());
 
 			RoxScene::mesh::register_load_function(RoxScene::mesh::load_nms);
-			if (!m_mesh.load("cube.nms"))
+			if (!m_mesh.load("spaceship.nms"))
 			{
 				// Handle loading error
 				std::cerr << "Failed to load NMS mesh file." << std::endl;
 				return;
 			}
-		}else
-			testFileReading("D:/Dev/p2p-game-sample/cube_test_vs/resources/cube.nms");
+
+			// Debug material information
+			std::cout << "============= Materials Debug ===============\n";
+			for (int i = 0; i < m_mesh.get_groups_count(); ++i) {
+				std::cout << "Group " << i << ": " << m_mesh.get_group_name(i) << std::endl;
+				const auto& material = m_mesh.get_material(i);
+				// Print material properties if accessible
+				std::cout << "  Material properties:" << std::endl;
+				std::cout << "    Name: " << material.get_name() << std::endl;
+
+				// Print texture information
+				std::cout << "    Passes: " << material.get_passes_count() << std::endl;
+				for (int p = 0; p < material.get_passes_count(); ++p) {
+					std::cout << "      Pass " << p << ": " << material.get_pass_name(p) << std::endl;
+				}
+
+				std::cout << "   Textures: " << material.get_textures_count() << std::endl;
+				for (int t = 0; t < material.get_textures_count(); ++t) {
+					std::cout << "      Texture " << t << ": " << material.get_texture_semantics(t) << std::endl;
+				}
+
+				std::cout << "    Params: " << material.get_params_count() << std::endl;
+				for (int param_idx = 0; param_idx < material.get_params_count(); ++param_idx) {
+					std::cout << "      Param " << param_idx << ": " << material.get_param_name(param_idx) << std::endl;
+				}
+
+
+			}
+
+			RoxLogger::log() << "Groups count: " << m_mesh.get_groups_count() <<
+				" name: " << m_mesh.get_name() << " scale: " << std::to_string(m_mesh.get_scale().length()) <<"\n";
+			
+
+		}
+
+		m_mesh.set_scale(0.5f);
+
+
+		//testFileReading("D:\Dev\p2p-game-sample\cube_test_cmake/resources/cube.nms");
 
 		std::cout << "============= Uniforms list ===============\n";
 
@@ -190,6 +239,7 @@ private:
 
 
 		//m_shader.bind();
+		// m_mesh.draw_group(2);
 		m_mesh.draw();
 		//m_shader.unbind();
 

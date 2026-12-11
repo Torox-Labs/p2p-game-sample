@@ -1,4 +1,12 @@
 @pass "default"
-shader="obj.nsh"
-//blend="src_alpha:inv_src_alpha"
-//cull="none"
+shader="Cap.nsh"
+// blend="one:zero"
+//cull=ccw
+zwrite=true
+
+// @pass "default"
+// shader="Glass.nsh"
+
+// @pass "default"
+// shader="cube.nsh"
+// zwrite=true
