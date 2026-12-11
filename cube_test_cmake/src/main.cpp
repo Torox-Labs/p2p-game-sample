@@ -1,247 +1,266 @@
+#include <algorithm>
+#include <array>
+#include <cfloat>
+#include <cstring>
 #include <iostream>
 #include <sstream>
-#include <fstream>
-#include <functional>
-#include <cstring>
-#include <vector>
+#include <string>
 
 #include <RoxApp/RoxApp.h>
 
 #include <RoxLogger/RoxLogger.h>
 #include <RoxInput/RoxInput.h>
+#include <RoxMemory/RoxTmpBuffers.h>
+#include <RoxResources/RoxResources.h>
 
-#include <RoxScene/location.h>
 #include <RoxScene/camera.h>
+#include <RoxScene/material.h>
 #include <RoxScene/mesh.h>
+#include <RoxScene/texture.h>
 
-#include <RoxRender/RoxVBO.h>
-#include <RoxRender/RoxTexture.h>
-#include <RoxRender/RoxShader.h>
 #include <RoxRender/RoxRender.h>
-#include <RoxRender/RoxDebugDraw.h>
-
-#include <RoxFormats/RoxTruevisionGraphicsAdapter.h>
 #include <RoxFormats/RoxMesh.h>
+#include <RoxSystem/RoxSystem.h>
 
-#include "RoxSystem/RoxSystem.h"
-
+namespace
+{
+	const std::array<const char*, 7> kModels = {
+		"spaceship.nms",
+		"cube.nms",
+		"crate.nms",
+		"Rubik.nms",
+		"sniper.nms",
+		"obj.nms",
+		"cube_2.nms"
+	};
+}
 
 class testCube : public RoxApp::RoxApp
 {
 private:
 	bool onSplash() override
 	{
-		//RoxLogger::log() << "Splash\n";
-		//RoxLogger::log() << "This is just a number\n";
-
-		RoxRender::setClearColor(1.0f, 0.5f, 0, 1.0f);
+		RoxRender::setClearColor(0.15f, 0.18f, 0.24f, 1.0f);
 		RoxRender::clear(true, true);
-
 		return true;
 	}
 
-	bool getShaders(const char* vertex_path, const char* fragment_path) {
-
-		std::ifstream vertex_file;
-		std::ifstream fragment_file;
-
-		// Ensure ifstream objects can throw exceptions
-		vertex_file.exceptions(std::ifstream::failbit | std::ifstream::badbit);
-		fragment_file.exceptions(std::ifstream::failbit | std::ifstream::badbit);
-
-		try {
-			// Open files
-			vertex_file.open(vertex_path);
-			fragment_file.open(fragment_path);
-			std::stringstream vertex_stream, fragment_stream;
-
-			// Read file's buffer contents into streams
-			vertex_stream << vertex_file.rdbuf();
-			fragment_stream << fragment_file.rdbuf();
-
-			// Close file handlers
-			vertex_file.close();
-			fragment_file.close();
-
-			// Convert stream into string
-			m_vertex_code = vertex_stream.str();
-			m_fragment_code = fragment_stream.str();
-		}
-		catch (std::ifstream::failure err) {
-			return false;
-		}
-
-		return true;
-	}
-
-	bool testFileReading(const char* path)
+	void updateCamera()
 	{
-		FILE* file = nullptr;
+		RoxScene::camera& cam = RoxScene::get_camera();
+		cam.set_pos(0.0f, m_camera_dist * 0.28f, m_camera_dist);
+		cam.set_rot(RoxMath::Vector3(0.0f, -0.28f, -1.0f));
+	}
 
-#ifdef _WIN32
-		fopen_s(&file, path, "rb");
-#else
-		file = fopen(path, "rb");
-#endif
+	void computeMeshBounds(const char* mesh_name)
+	{
+		m_mesh_center = RoxMath::Vector3::zero();
+		m_mesh_scale = 1.0f;
 
-		if (!file)
+		RoxMemory::RoxTmpBufferScoped buf(RoxResources::readData(mesh_name));
+		if (!buf.getSize())
 		{
-			std::cerr << "Failed to open file: " << path << std::endl;
-			return false;
+			m_mesh.set_scale(m_mesh_scale);
+			return;
 		}
 
-		fseek(file, 0, SEEK_END);
-		size_t file_size = ftell(file);
-		fseek(file, 0, SEEK_SET);
-
-		std::cout << "File size: " << file_size << " bytes." << std::endl;
-
-		// Read file into buffer
-		std::vector<char> buffer(file_size);
-		size_t read_size = fread(buffer.data(), 1, file_size, file);
-		fclose(file);
-
-		if (read_size != file_size) {
-			std::cerr << "Error: Read only " << read_size << " of " << file_size << " bytes" << std::endl;
-			return false;
-		}
-
-		// Check file signature
-		if (file_size < 8 || memcmp(buffer.data(), "nya mesh", 8) != 0) {
-			std::cerr << "Not a valid NMS file (missing 'nya mesh' signature)" << std::endl;
-			return false;
-		}
-
-		// Parse the mesh using readChunksInfo
-		RoxFormats::nms mesh;
-		bool success = mesh.read_chunks_info(buffer.data(), file_size);
-
-		if (!success)
+		RoxFormats::nms nms_file;
+		if (!nms_file.read_chunks_info(buf.getData(), buf.getSize()))
 		{
-			std::cerr << "Failed to parse mesh" << std::endl;
+			m_mesh.set_scale(m_mesh_scale);
+			return;
+		}
+
+		for (size_t c = 0; c < nms_file.chunks.size(); ++c)
+		{
+			if (nms_file.chunks[c].type != RoxFormats::nms::mesh_data)
+				continue;
+
+			RoxFormats::nms_mesh_chunk chunk;
+			if (!chunk.read_header(nms_file.chunks[c].data, nms_file.chunks[c].size, nms_file.version))
+				break;
+
+			int pos_offset = -1;
+			for (size_t e = 0; e < chunk.elements.size(); ++e)
+			{
+				const auto& elem = chunk.elements[e];
+				if (elem.type == RoxFormats::nms_mesh_chunk::pos &&
+					elem.data_type == RoxFormats::nms_mesh_chunk::float32 &&
+					elem.dimension >= 3)
+				{
+					pos_offset = static_cast<int>(elem.offset);
+					break;
+				}
+			}
+
+			if (pos_offset < 0 || !chunk.vertices_data || chunk.verts_count == 0)
+				break;
+
+			RoxMath::Vector3 min_pt(FLT_MAX, FLT_MAX, FLT_MAX);
+			RoxMath::Vector3 max_pt(-FLT_MAX, -FLT_MAX, -FLT_MAX);
+			const unsigned char* base = static_cast<const unsigned char*>(chunk.vertices_data);
+
+			for (unsigned int v = 0; v < chunk.verts_count; ++v)
+			{
+				float p[3];
+				std::memcpy(p, base + static_cast<size_t>(v) * chunk.vertex_stride + pos_offset, sizeof(p));
+				min_pt.x = std::min(min_pt.x, p[0]);
+				min_pt.y = std::min(min_pt.y, p[1]);
+				min_pt.z = std::min(min_pt.z, p[2]);
+				max_pt.x = std::max(max_pt.x, p[0]);
+				max_pt.y = std::max(max_pt.y, p[1]);
+				max_pt.z = std::max(max_pt.z, p[2]);
+			}
+
+			m_mesh_center = (min_pt + max_pt) * 0.5f;
+			const float radius = ((max_pt - min_pt) * 0.5f).length();
+			m_mesh_scale = (radius > 1e-4f) ? (1.2f / radius) : 1.0f;
+			m_mesh.set_scale(m_mesh_scale);
+			return;
+		}
+
+		m_mesh.set_scale(m_mesh_scale);
+	}
+
+	void prepareMeshMaterials()
+	{
+		for (int i = 0; i < m_mesh.get_groups_count(); ++i)
+		{
+			const auto& tex = m_mesh.get_material(i).get_texture("map_Kd");
+			const bool has_tex = tex.isValid() && tex->get_width() > 0;
+
+			auto& mat = m_mesh.modify_material(i);
+			if (has_tex)
+			{
+				mat.set_param("use_tex", 1.0f, 0.0f, 0.0f, 0.0f);
+			}
+			else
+			{
+				mat.set_texture("map_Kd", m_white_tex);
+				mat.set_param("use_tex", 0.0f, 0.0f, 0.0f, 0.0f);
+			}
+		}
+	}
+
+	void printMeshDebugInfo() const
+	{
+		std::cout << "============= Materials Debug (" << m_current_mesh_name << ") ===============\n";
+		for (int i = 0; i < m_mesh.get_groups_count(); ++i)
+		{
+			std::cout << "Group " << i << ": " << m_mesh.get_group_name(i) << std::endl;
+			const auto& material = m_mesh.get_material(i);
+			std::cout << "  Material properties:" << std::endl;
+			std::cout << "    Name: " << material.get_name() << std::endl;
+
+			std::cout << "    Passes: " << material.get_passes_count() << std::endl;
+			for (int p = 0; p < material.get_passes_count(); ++p)
+				std::cout << "      Pass " << p << ": " << material.get_pass_name(p) << std::endl;
+
+			std::cout << "    Textures: " << material.get_textures_count() << std::endl;
+			for (int t = 0; t < material.get_textures_count(); ++t)
+				std::cout << "      Texture " << t << ": " << material.get_texture_semantics(t) << std::endl;
+
+			std::cout << "    Params: " << material.get_params_count() << std::endl;
+			for (int param_idx = 0; param_idx < material.get_params_count(); ++param_idx)
+				std::cout << "      Param " << param_idx << ": " << material.get_param_name(param_idx) << std::endl;
+		}
+
+		RoxLogger::log() << "Groups count: " << m_mesh.get_groups_count()
+			<< " name: " << m_mesh.get_name()
+			<< " center: (" << m_mesh_center.x << ", " << m_mesh_center.y << ", " << m_mesh_center.z << ")"
+			<< " scale: " << m_mesh_scale << "\n";
+	}
+
+	bool loadModel(const char* mesh_name)
+	{
+		if (!mesh_name || !mesh_name[0])
+			return false;
+
+		m_mesh.unload();
+		if (!m_mesh.load(mesh_name))
+		{
+			std::cerr << "Failed to load NMS mesh file: " << mesh_name << std::endl;
 			return false;
 		}
 
-		// Print detailed mesh info for debugging
-		std::cout << "Mesh loaded successfully!" << std::endl;
-		std::cout << "Version: " << mesh.version << std::endl;
-		std::cout << "Chunks: " << mesh.chunks.size() << std::endl;
+		m_current_mesh_name = mesh_name;
+		computeMeshBounds(mesh_name);
+		prepareMeshMaterials();
+		printMeshDebugInfo();
 
-		for (size_t i = 0; i < mesh.chunks.size(); i++) {
-			auto& chunk = mesh.chunks[i];
-			std::cout << "Chunk " << i << ":" << std::endl;
-			std::cout << "  Type: " << chunk.type << std::endl;
-			std::cout << "  Size: " << chunk.size << std::endl;
-		}
-
+		setTitle(("Rox Engine Demo - " + m_current_mesh_name).c_str());
 		return true;
 	}
 
+	bool loadModelByIndex(int index)
+	{
+		if (index < 0 || index >= static_cast<int>(kModels.size()))
+			return false;
 
+		m_model_index = index;
+		return loadModel(kModels[m_model_index]);
+	}
 
 	void onInit() override
 	{
 		RoxLogger::log() << "Init\n";
 
-		RoxRender::setClearColor(0.5f, 0.5f, 0.5f, 1.0f);
-
+		RoxRender::setClearColor(0.15f, 0.18f, 0.24f, 1.0f);
 		RoxRender::setClearDepth(1.0f);
 		RoxRender::DepthTest::enable(RoxRender::DepthTest::LESS);
-
-		bool load_using_mesh = true;
 
 		const char* app_path = RoxSystem::getAppPath();
 		RoxLogger::log() << "App Path: " << (app_path ? app_path : "") << "\n";
 
-		if (load_using_mesh)
+		std::string resources_path = (app_path && app_path[0])
+			? (std::string(app_path) + "resources/")
+			: "resources/";
+		RoxResources::setResourcesPath(resources_path.c_str());
+
+		const unsigned char white_pixel[4] = { 255, 255, 255, 255 };
+		m_white_tex.build(white_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
+
+		updateCamera();
+
+		RoxScene::mesh::register_load_function(RoxScene::mesh::load_nms);
+
+		std::cout << "Controls: Left/Right or 1-7 switch models, Space pause rotation, Scroll zoom, Esc quit\n";
+
+		if (!m_initial_mesh.empty())
 		{
-			std::string resources_path = (app_path && app_path[0])
-				? (std::string(app_path) + "resources/")
-				: "resources/";
-			RoxResources::setResourcesPath(resources_path.c_str());
-
-			RoxScene::mesh::register_load_function(RoxScene::mesh::load_nms);
-			if (!m_mesh.load("spaceship.nms"))
+			for (int i = 0; i < static_cast<int>(kModels.size()); ++i)
 			{
-				// Handle loading error
-				std::cerr << "Failed to load NMS mesh file." << std::endl;
-				return;
+				if (m_initial_mesh == kModels[i])
+				{
+					m_model_index = i;
+					break;
+				}
 			}
-
-			// Debug material information
-			std::cout << "============= Materials Debug ===============\n";
-			for (int i = 0; i < m_mesh.get_groups_count(); ++i) {
-				std::cout << "Group " << i << ": " << m_mesh.get_group_name(i) << std::endl;
-				const auto& material = m_mesh.get_material(i);
-				// Print material properties if accessible
-				std::cout << "  Material properties:" << std::endl;
-				std::cout << "    Name: " << material.get_name() << std::endl;
-
-				// Print texture information
-				std::cout << "    Passes: " << material.get_passes_count() << std::endl;
-				for (int p = 0; p < material.get_passes_count(); ++p) {
-					std::cout << "      Pass " << p << ": " << material.get_pass_name(p) << std::endl;
-				}
-
-				std::cout << "   Textures: " << material.get_textures_count() << std::endl;
-				for (int t = 0; t < material.get_textures_count(); ++t) {
-					std::cout << "      Texture " << t << ": " << material.get_texture_semantics(t) << std::endl;
-				}
-
-				std::cout << "    Params: " << material.get_params_count() << std::endl;
-				for (int param_idx = 0; param_idx < material.get_params_count(); ++param_idx) {
-					std::cout << "      Param " << param_idx << ": " << material.get_param_name(param_idx) << std::endl;
-				}
-
-
-			}
-
-			RoxLogger::log() << "Groups count: " << m_mesh.get_groups_count() <<
-				" name: " << m_mesh.get_name() << " scale: " << std::to_string(m_mesh.get_scale().length()) <<"\n";
-			
-
+			loadModel(m_initial_mesh.c_str());
 		}
-
-		m_mesh.set_scale(0.5f);
-
-
-		//testFileReading("D:\Dev\p2p-game-sample\cube_test_cmake/resources/cube.nms");
-
-		std::cout << "============= Uniforms list ===============\n";
-
-		int uniform_count = m_shader.getUniformsCount();
-		std::cout << "Found " << uniform_count << " uniforms:" << std::endl;
-		for (int i = 0; i < uniform_count; ++i) {
-			std::string name = m_shader.getUniformName(i);
-			int type = m_shader.getUniformType(i);
-			std::cout << "  Uniform " << i << ": name: " << name << ", type: " << type << std::endl;
+		else
+		{
+			loadModelByIndex(m_model_index);
 		}
-
 	}
 
 	void onFrame(unsigned int dt) override
 	{
 		RoxRender::clear(true, true);
 
-		m_rot += dt * 0.05f;
-		if (m_rot > 360)
-			m_rot = 0;
+		const unsigned int clamped_dt = (dt > 100) ? 100 : dt;
+		if (m_auto_rotate)
+		{
+			m_rot += clamped_dt * 0.04f;
+			if (m_rot >= 360.0f)
+				m_rot -= 360.0f;
+		}
 
-		// Set mesh rotation: yaw = m_rot, pitch = 0, roll = 0
-		m_mesh.set_rot(RoxMath::AngleDeg(m_rot), RoxMath::AngleDeg(m_rot), RoxMath::AngleDeg(m_rot));
+		const RoxMath::Quaternion rot(RoxMath::AngleDeg(15.0f), RoxMath::AngleDeg(m_rot), RoxMath::AngleDeg(0.0f));
+		m_mesh.set_rot(rot);
+		m_mesh.set_pos(-rot.rotate(m_mesh_center * m_mesh_scale));
 
-		RoxMath::Matrix4 mv;
-		mv.translate(0, 0, -2.0f);
-		mv.rotate(30.0f, 1.0f, 0.0f, 0.0f);
-		mv.rotate(m_rot, 0.0f, 1.0f, 0.0f);
-
-		RoxRender::setModelViewMatrix(mv);
-
-
-		//m_shader.bind();
-		// m_mesh.draw_group(2);
 		m_mesh.draw();
-		//m_shader.unbind();
 
 		static unsigned int fps_counter = 0, fps_update_timer = 0;
 		++fps_counter;
@@ -249,9 +268,8 @@ private:
 		if (fps_update_timer > 1000)
 		{
 			std::ostringstream os;
-			os << "Rox Engine Demo " << fps_counter << " fps";
-			std::string str = os.str();
-			setTitle(str.c_str());
+			os << "Rox Engine Demo - " << m_current_mesh_name << " (" << fps_counter << " fps)";
+			setTitle(os.str().c_str());
 
 			fps_update_timer %= 1000;
 			fps_counter = 0;
@@ -265,88 +283,107 @@ private:
 		if (!w || !h)
 			return;
 
-		RoxMath::Matrix4 proj;
-		proj.perspective(70.0f, float(w) / h, 0.01f, 100.0f);
-		RoxRender::setProjectionMatrix(proj);
+		RoxScene::get_camera().set_proj(60.0f, float(w) / float(h), 0.1f, 100.0f);
 	}
 
 	void onFree() override
 	{
 		RoxLogger::log() << "on_free\n";
 
-		m_vbo.release();
-		m_shader.release();
+		m_mesh.unload();
+		m_white_tex.unload();
 	}
 
 	void onKeyDown(unsigned int key, bool pressed) override
 	{
 		RoxLogger::log() << "key " << key << " " << pressed << "\n";
 
-		if ((key == ::RoxInput::KEY_BACK || key == ::RoxInput::KEY_ESCAPE) && pressed) {
+		if (!pressed)
+			return;
+
+		if (key == ::RoxInput::KEY_BACK || key == ::RoxInput::KEY_ESCAPE)
+		{
 			finish();
+			return;
+		}
+
+		if (key == ::RoxInput::KEY_SPACE)
+		{
+			m_auto_rotate = !m_auto_rotate;
+			return;
+		}
+
+		if (key == ::RoxInput::KEY_RIGHT)
+		{
+			loadModelByIndex((m_model_index + 1) % static_cast<int>(kModels.size()));
+			return;
+		}
+
+		if (key == ::RoxInput::KEY_LEFT)
+		{
+			const int count = static_cast<int>(kModels.size());
+			loadModelByIndex((m_model_index + count - 1) % count);
+			return;
+		}
+
+		if (key >= ::RoxInput::KEY_1 && key <= ::RoxInput::KEY_7)
+		{
+			loadModelByIndex(static_cast<int>(key - ::RoxInput::KEY_1));
+			return;
 		}
 	}
 
 	void onMouseScroll(int dx, int dy) override
 	{
-		RoxLogger::log() << "Mouse Scroll\n";
-
-
+		(void)dx;
+		m_camera_dist = std::clamp(m_camera_dist - dy * 0.3f, 1.5f, 10.0f);
+		updateCamera();
 	}
 
 	void onMouseMove(int x, int y) override
 	{
-		//RoxLogger::log() << "mouse move X: " << x << " Y: " << y << "\n";
+		(void)x;
+		(void)y;
 	}
-
 
 	void onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed) override
 	{
-		//RoxLogger::log() << "mouse button " << button << " | " << pressed << "\n";
-		if (button == ::RoxInput::MOUSE_BOTTON::MOUSE_LEFT && pressed)
-		{
-
-
-		}
-
 		if (button == ::RoxInput::MOUSE_BOTTON::MOUSE_RIGHT && pressed)
-		{
 			RoxLogger::log() << "Right mouse button pressed\n";
-		}
 
 		if (button == ::RoxInput::MOUSE_BOTTON::MOUSE_MIDDLE && pressed)
-		{
 			RoxLogger::log() << "Middle mouse button pressed\n";
-		}
 	}
 
-
 public:
-	testCube() : m_rot(0.0f) {}
+	explicit testCube(const char* initial_mesh = nullptr)
+		: m_rot(0.0f),
+		  m_camera_dist(3.5f),
+		  m_mesh_scale(1.0f),
+		  m_model_index(0),
+		  m_auto_rotate(true),
+		  m_initial_mesh(initial_mesh ? initial_mesh : "")
+	{
+	}
 
 private:
-
-	RoxScene::camera m_camera;
 	RoxScene::mesh m_mesh;
+	RoxScene::texture m_white_tex;
 
-	RoxFormats::nms MyMesh;
-
-	RoxRender::RoxVBO m_vbo;
-	RoxRender::RoxDebugDraw m_debug_draw;
-	RoxRender::RoxTexture m_texture;
-	RoxRender::RoxShader m_shader;
+	RoxMath::Vector3 m_mesh_center;
 	float m_rot;
-
-	std::string m_vertex_code;
-	std::string m_fragment_code;
+	float m_camera_dist;
+	float m_mesh_scale;
+	int m_model_index;
+	bool m_auto_rotate;
+	std::string m_initial_mesh;
+	std::string m_current_mesh_name;
 };
-
 
 int main(int argc, char** argv)
 {
-	testCube app;
+	testCube app(argc > 1 ? argv[1] : nullptr);
 	RoxLogger::log() << "App Created\n";
-	//app.setTitle("Loading, please wait...");
 	RoxLogger::log() << "Title " << app.getTitle() << "\n";
 
 	app.startWindowed(100, 100, 640, 480, 0);

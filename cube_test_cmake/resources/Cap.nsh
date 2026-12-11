@@ -5,18 +5,12 @@
 @uniform pos "pos"
 
 @all
-varying vec2 tc;
-varying vec4 color;
-varying vec3 normal;
-varying vec3 worldPos;
 
 @vertex
 
 uniform vec4 param[16];
-uniform vec4 camera_pos;
 uniform vec4 pos;
 uniform vec4 dir;
-uniform mat3 normal_matrix;
 
 out vec2 outTexCoord;
 out vec4 outColor;
@@ -28,7 +22,8 @@ void main()
 {
     vec4 worldVertex = rox_ModelViewMatrix * rox_Vertex;
     outWorldPos = worldVertex.xyz;
-    outNormal = normalize(normal_matrix * rox_Normal);
+    mat3 normalMat = transpose(inverse(mat3(rox_ModelViewMatrix)));
+    outNormal = normalMat * rox_Normal;
     outTexCoord = rox_MultiTexCoord.xy;
     outColor = rox_Vertex;
     gl_Position = rox_ProjectionMatrix * worldVertex;
@@ -41,7 +36,6 @@ in vec4 outColor;
 in vec3 outNormal;
 in vec3 outWorldPos;
 
-uniform vec4 camera_pos;
 uniform vec4 dir;
 
 out vec4 FragColor;
@@ -51,10 +45,24 @@ void main()
     // Cap material - Blue from space_ship.mtl
     vec3 materialColor = vec3(0.164193, 0.159245, 0.800000);
     
-    vec3 N = normalize(outNormal);
+    vec3 N = outNormal;
+    float nLenSq = dot(N, N);
+    if (nLenSq > 1e-6)
+    {
+        N = N * inversesqrt(nLenSq);
+    }
+    else
+    {
+        vec3 faceN = cross(dFdx(outWorldPos), dFdy(outWorldPos));
+        float fLenSq = dot(faceN, faceN);
+        N = (fLenSq > 1e-12) ? (faceN * inversesqrt(fLenSq)) : vec3(0.0, 0.0, 1.0);
+    }
+    if (!gl_FrontFacing)
+        N = -N;
+
     vec3 lightPos = vec3(2.0, 2.0, 2.0);
     vec3 lightDir = normalize(lightPos - outWorldPos);
-    vec3 viewDir = normalize(camera_pos.xyz - outWorldPos);
+    vec3 viewDir = normalize(-outWorldPos);
     
     // Ambient
     vec3 ambient = materialColor * 0.4;

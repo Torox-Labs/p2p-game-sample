@@ -1,108 +1,77 @@
-@predefined camera_pos "nya camera pos"
-@sampler base "diffuse"
-@uniform param "param"
-@uniform dir "dir"
-@uniform pos "pos"
+@sampler base_map "map_Kd"
+@uniform u_kd "Kd" =0.8,0.8,0.8,1.0
+@uniform u_ks "Ks" =0.5,0.5,0.5,1.0
+@uniform u_ns "Ns" =32.0,0.0,0.0,0.0
+@uniform u_use_tex "use_tex" =0.0,0.0,0.0,0.0
 
 @all
-varying vec2 tc;
-varying vec4 color;
-varying vec3 normal;
-varying vec3 worldPos;
-
 
 @vertex
 
-uniform vec4 param[16];
-uniform vec4 camera_pos;
-uniform vec4 pos;
-uniform vec4 dir;
-uniform mat3 normal_matrix;
-
 out vec2 outTexCoord;
-out vec4 outColor;
+out vec3 outViewPos;
 out vec3 outNormal;
-out vec3 outWorldPos;
 
 void main()
 {
-    vec4 worldVertex = rox_ModelViewMatrix * rox_Vertex;
-    outWorldPos = worldVertex.xyz;
-    outNormal = normalize(rox_NormalMatrix * rox_Normal);
+    vec4 viewVertex = rox_ModelViewMatrix * rox_Vertex;
+    outViewPos = viewVertex.xyz;
+    mat3 normalMat = transpose(inverse(mat3(rox_ModelViewMatrix)));
+    outNormal = normalMat * rox_Normal;
     outTexCoord = rox_MultiTexCoord.xy;
-    outColor = rox_Vertex;
-    gl_Position = rox_ProjectionMatrix * worldVertex;
+    gl_Position = rox_ProjectionMatrix * viewVertex;
 }
 
 @fragment
 
 in vec2 outTexCoord;
-in vec4 outColor;
+in vec3 outViewPos;
 in vec3 outNormal;
-in vec3 outWorldPos;
 
-uniform vec4 camera_pos;
-uniform vec4 dir;
+uniform sampler2D base_map;
+uniform vec4 u_kd;
+uniform vec4 u_ks;
+uniform vec4 u_ns;
+uniform vec4 u_use_tex;
 
 out vec4 FragColor;
 
-// Simple lighting calculation
-vec3 calculateLighting(vec3 baseColor, vec3 normal, vec3 worldPos) {
-    vec3 N = normalize(normal);
-    vec3 lightPos = vec3(2.0, 2.0, 2.0);
-    vec3 lightColor = vec3(1.0, 1.0, 1.0);
-    vec3 lightDir = normalize(lightPos - worldPos);
-    vec3 viewDir = normalize(camera_pos.xyz - worldPos);
-    
-    // Ambient lighting
-    vec3 ambient = baseColor * 0.4;
-    
-    // Diffuse lighting
-    float diff = max(dot(N, lightDir), 0.0);
-    vec3 diffuse = baseColor * diff * lightColor * 0.7;
-    
-    // Specular lighting
-    vec3 reflectDir = reflect(-lightDir, N);
-    float spec = pow(max(dot(viewDir, reflectDir), 0.0), 32.0);
-    vec3 specular = lightColor * spec * 0.3;
-    
-    return ambient + diffuse + specular;
-}
-
 void main()
 {
-    // Use world position hash to determine material type
-    // This is a workaround since we can't directly get material ID
-    vec3 pos = outWorldPos;
-    vec3 norm = normalize(outNormal);
-    
-    // Create a pseudo-random value from world position
-    float hash = sin(pos.x * 12.9898 + pos.y * 78.233 + pos.z * 37.719) * 43758.5453;
-    hash = fract(abs(hash));
-    
-    vec3 materialColor;
-    
-    // Use normal directions and position to approximate material assignment
-    if (norm.z > 0.6) {
-        // Top faces - Cap (Blue)
-        materialColor = vec3(0.164193, 0.159245, 0.800000);
-    } else if (norm.z < -0.6) {
-        // Bottom faces - Material.003 (Red)  
-        materialColor = vec3(1.0, 0.033105, 0.033105);
-    } else if (abs(norm.x) > 0.7) {
-        // Side faces X - Glass (Light Blue)
-        materialColor = vec3(0.494990, 0.618285, 0.800000);
-    } else if (abs(norm.y) > 0.7) {
-        // Side faces Y - Material.001 (Dark Gray)
-        materialColor = vec3(0.072272, 0.074214, 0.084376);
-    } else if (hash > 0.6) {
-        // Random distribution - Wing (Medium Gray)
-        materialColor = vec3(0.239553, 0.239553, 0.239553);
-    } else {
-        // Default - Material (Light Gray)
-        materialColor = vec3(0.8, 0.8, 0.8);
+    vec3 N = outNormal;
+    float nLenSq = dot(N, N);
+    if (nLenSq > 1e-6)
+    {
+        N = N * inversesqrt(nLenSq);
     }
-    
-    vec3 litColor = calculateLighting(materialColor, outNormal, outWorldPos);
-    FragColor = vec4(litColor, 1.0);
+    else
+    {
+        vec3 faceN = cross(dFdx(outViewPos), dFdy(outViewPos));
+        float fLenSq = dot(faceN, faceN);
+        N = (fLenSq > 1e-12) ? (faceN * inversesqrt(fLenSq)) : vec3(0.0, 0.0, 1.0);
+    }
+
+    if (!gl_FrontFacing)
+        N = -N;
+
+    vec3 texColor = texture(base_map, outTexCoord).rgb;
+    vec3 baseColor = mix(u_kd.rgb, texColor, u_use_tex.x);
+
+    vec3 viewDir = normalize(-outViewPos);
+    vec3 keyDir = normalize(vec3(0.6, 0.8, 1.0));
+    vec3 fillDir = normalize(vec3(-0.7, -0.3, 0.4));
+
+    float keyDiff = max(dot(N, keyDir), 0.0);
+    float fillDiff = max(dot(N, fillDir), 0.0);
+
+    vec3 halfVec = normalize(keyDir + viewDir);
+    float shininess = clamp(u_ns.x, 8.0, 128.0);
+    float spec = (keyDiff > 0.0) ? pow(max(dot(N, halfVec), 0.0), shininess) : 0.0;
+    vec3 specColor = max(u_ks.rgb, vec3(0.08));
+
+    vec3 ambient = baseColor * 0.25;
+    vec3 diffuse = baseColor * (keyDiff * 0.75 + fillDiff * 0.20);
+    vec3 specular = specColor * spec * 0.35;
+
+    FragColor = vec4(ambient + diffuse + specular, 1.0);
 }
