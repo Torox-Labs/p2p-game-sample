@@ -1,12 +1,4 @@
 @pass "default"
-shader="Cap.nsh"
-// blend="one:zero"
-//cull=ccw
+shader="obj.nsh"
 zwrite=true
-
-// @pass "default"
-// shader="Glass.nsh"
-
-// @pass "default"
-// shader="cube.nsh"
-// zwrite=true
+depth_test=true

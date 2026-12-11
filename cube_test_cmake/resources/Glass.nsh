@@ -4,19 +4,13 @@
 @uniform pos "pos"
 
 @all
-varying vec2 tc;
-varying vec4 color;
-varying vec3 normal;
-varying vec3 worldPos;
 
 
 @vertex
 
 uniform vec4 param[16];
-uniform vec4 camera_pos;
 uniform vec4 pos;
 uniform vec4 dir;
-uniform mat3 normal_matrix;
 
 
 
@@ -27,19 +21,20 @@ out vec3 outWorldPos;
 
 void main()
 {
-    // Transform vertex to world space
+    // Transform vertex to view space
     vec4 worldVertex = rox_ModelViewMatrix * rox_Vertex;
     outWorldPos = worldVertex.xyz;
     
-    // Transform normal to world space
-    outNormal = normalize(normal_matrix * rox_Normal);
+    // Transform normal to view space
+    mat3 normalMat = transpose(inverse(mat3(rox_ModelViewMatrix)));
+    outNormal = normalMat * rox_Normal;
     
     // Pass through texture coordinates and vertex color
     outTexCoord = rox_MultiTexCoord.xy;
     outColor = rox_Vertex;
     
     // Final position
-    gl_Position = rox_ModelViewMatrix * worldVertex;
+    gl_Position = rox_ProjectionMatrix * worldVertex;
 }
 
 @fragment
@@ -49,7 +44,6 @@ in vec4 outColor;
 in vec3 outNormal;
 in vec3 outWorldPos;
 
-uniform vec4 camera_pos;
 uniform vec4 dir;
 
 out vec4 FragColor;
@@ -100,11 +94,23 @@ Material getMaterial(int materialId) {
     return mat;
 }
 
+vec3 safeNormal(vec3 n, vec3 viewPos) {
+    float nLenSq = dot(n, n);
+    vec3 N;
+    if (nLenSq > 1e-6) {
+        N = n * inversesqrt(nLenSq);
+    } else {
+        vec3 faceN = cross(dFdx(viewPos), dFdy(viewPos));
+        float fLenSq = dot(faceN, faceN);
+        N = (fLenSq > 1e-12) ? (faceN * inversesqrt(fLenSq)) : vec3(0.0, 0.0, 1.0);
+    }
+    if (!gl_FrontFacing)
+        N = -N;
+    return N;
+}
+
 // SIMPLIFIED lighting calculation like cube.nsh
-vec3 calculateLighting(vec3 baseColor, vec3 normal, vec3 worldPos, vec3 specularColor, float shininess) {
-    // Normalize the normal
-    vec3 N = normalize(normal);
-    
+vec3 calculateLighting(vec3 baseColor, vec3 N, vec3 worldPos, vec3 specularColor, float shininess) {
     // Light setup (similar to cube.nsh)
     vec3 lightPos = vec3(2.0, 2.0, 2.0); // Light position
     vec3 lightColor = vec3(1.0, 1.0, 1.0); // White light
@@ -113,7 +119,7 @@ vec3 calculateLighting(vec3 baseColor, vec3 normal, vec3 worldPos, vec3 specular
     vec3 lightDir = normalize(lightPos - worldPos);
     
     // Calculate view direction
-    vec3 viewDir = normalize(camera_pos.xyz - worldPos);
+    vec3 viewDir = normalize(-worldPos);
     
     // Ambient lighting (stronger than before)
     vec3 ambient = baseColor * 0.4;
@@ -135,7 +141,7 @@ void main()
     // SIMPLIFIED material selection
     int materialId = 2; // Default to light gray
     
-    vec3 norm = normalize(outNormal);
+    vec3 norm = safeNormal(outNormal, outWorldPos);
     
     // Simple material selection based on normals
     if (norm.z > 0.7) {
@@ -152,7 +158,7 @@ void main()
     Material mat = getMaterial(materialId);
     
     // SINGLE light calculation (like cube.nsh)
-    vec3 finalColor = calculateLighting(mat.Kd, outNormal, outWorldPos, mat.Ks, mat.Ns);
+    vec3 finalColor = calculateLighting(mat.Kd, norm, outWorldPos, mat.Ks, mat.Ns);
     
     // Add ambient contribution
     finalColor += mat.Ka;
