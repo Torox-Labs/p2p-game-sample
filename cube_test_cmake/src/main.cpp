@@ -16,11 +16,11 @@
 #include <RoxResources/RoxResources.h>
 
 #include <RoxMath/RoxRay.h>
-#include <RoxScene/camera.h>
-#include <RoxScene/location.h>
-#include <RoxScene/material.h>
-#include <RoxScene/mesh.h>
-#include <RoxScene/texture.h>
+#include <RoxScene/RoxCamera.h>
+#include <RoxScene/RoxLocation.h>
+#include <RoxScene/RoxMaterial.h>
+#include <RoxScene/RoxMesh.h>
+#include <RoxScene/RoxTexture.h>
 
 #include <RoxRender/RoxDebugDraw.h>
 #include <RoxRender/RoxRender.h>
@@ -84,52 +84,52 @@ private:
 
 	void updateCamera()
 	{
-		RoxScene::camera& cam = RoxScene::get_camera();
+		RoxScene::RoxCamera& cam = RoxScene::getCamera();
 		const float y_factor = m_scene_mode ? 0.25f : 0.28f;
-		cam.set_pos(0.0f, m_camera_dist * y_factor, m_camera_dist);
-		cam.set_rot(RoxMath::Vector3(0.0f, -y_factor, -1.0f));
+		cam.setPos(0.0f, m_camera_dist * y_factor, m_camera_dist);
+		cam.setRot(RoxMath::Vector3(0.0f, -y_factor, -1.0f));
 	}
 
-	void computeLocalBounds(const RoxScene::mesh& mesh, float target_radius,
+	void computeLocalBounds(const RoxScene::RoxMesh& mesh, float target_radius,
 	                        RoxMath::Vector3& out_center, float& out_scale) const
 	{
 		out_center = RoxMath::Vector3::zero();
 		out_scale = 1.0f;
 
-		if (!mesh.has_aabb())
+		if (!mesh.hasAabb())
 			return;
 
-		const RoxMath::Aabb& local_aabb = mesh.get_local_aabb();
+		const RoxMath::Aabb& local_aabb = mesh.getLocalAabb();
 		out_center = local_aabb.origin;
 		const float radius = local_aabb.delta.length();
 		out_scale = (radius > 1.0e-4f) ? (target_radius / radius) : 1.0f;
 	}
 
-	void prepareMeshMaterials(RoxScene::mesh& mesh)
+	void prepareMeshMaterials(RoxScene::RoxMesh& mesh)
 	{
-		for (int i = 0; i < mesh.get_groups_count(); ++i)
+		for (int i = 0; i < mesh.getGroupsCount(); ++i)
 		{
-			const auto& tex = mesh.get_material(i).get_texture("map_Kd");
-			const bool has_tex = tex.isValid() && tex->get_width() > 0;
+			const auto& tex = mesh.getMaterial(i).getTexture("map_Kd");
+			const bool has_tex = tex.isValid() && tex->getWidth() > 0;
 
-			auto& mat = mesh.modify_material(i);
+			auto& mat = mesh.modifyMaterial(i);
 			if (has_tex)
 			{
-				mat.set_param("use_tex", 1.0f, 0.0f, 0.0f, 0.0f);
+				mat.setParam("use_tex", 1.0f, 0.0f, 0.0f, 0.0f);
 			}
 			else
 			{
-				mat.set_texture("map_Kd", m_white_tex);
-				mat.set_param("use_tex", 0.0f, 0.0f, 0.0f, 0.0f);
+				mat.setTexture("map_Kd", m_white_tex);
+				mat.setParam("use_tex", 0.0f, 0.0f, 0.0f, 0.0f);
 			}
-			mat.set_param("highlight", kNoHighlight);
+			mat.setParam("highlight", kNoHighlight);
 		}
 	}
 
-	void setMeshHighlight(RoxScene::mesh& mesh, const RoxMath::Vector4& color)
+	void setMeshHighlight(RoxScene::RoxMesh& mesh, const RoxMath::Vector4& color)
 	{
-		for (int i = 0; i < mesh.get_groups_count(); ++i)
-			mesh.modify_material(i).set_param("highlight", color);
+		for (int i = 0; i < mesh.getGroupsCount(); ++i)
+			mesh.modifyMaterial(i).setParam("highlight", color);
 	}
 
 	void refreshHighlights()
@@ -139,7 +139,7 @@ private:
 			for (size_t i = 0; i < m_scene_items.size(); ++i)
 			{
 				const int loc_idx = m_scene_items[i].loc_idx;
-				if (loc_idx < 0 || loc_idx >= m_location.get_meshes_count())
+				if (loc_idx < 0 || loc_idx >= m_location.getMeshesCount())
 					continue;
 
 				RoxMath::Vector4 c = kNoHighlight;
@@ -148,10 +148,10 @@ private:
 				else if (loc_idx == m_hovered_idx)
 					c = kHoverHighlight;
 
-				setMeshHighlight(m_location.modify_mesh(loc_idx, false), c);
+				setMeshHighlight(m_location.modifyMesh(loc_idx, false), c);
 			}
 		}
-		else if (m_single_mesh.get_groups_count() > 0)
+		else if (m_single_mesh.getGroupsCount() > 0)
 		{
 			RoxMath::Vector4 c = kNoHighlight;
 			if (m_selected_idx == 0)
@@ -176,15 +176,15 @@ private:
 		return "unknown";
 	}
 
-	const RoxScene::mesh* findActiveMesh(int idx) const
+	const RoxScene::RoxMesh* findActiveMesh(int idx) const
 	{
 		if (!m_scene_mode)
 			return (idx == 0) ? &m_single_mesh : nullptr;
 
-		if (idx < 0 || idx >= m_location.get_meshes_count())
+		if (idx < 0 || idx >= m_location.getMeshesCount())
 			return nullptr;
 
-		return &m_location.get_mesh(idx);
+		return &m_location.getMesh(idx);
 	}
 
 	void applyTransforms()
@@ -194,17 +194,17 @@ private:
 			for (size_t i = 0; i < m_scene_items.size(); ++i)
 			{
 				const SceneItem& item = m_scene_items[i];
-				if (item.loc_idx < 0 || item.loc_idx >= m_location.get_meshes_count())
+				if (item.loc_idx < 0 || item.loc_idx >= m_location.getMeshesCount())
 					continue;
 
 				const RoxMath::Quaternion rot(
 					RoxMath::AngleDeg(15.0f),
 					RoxMath::AngleDeg(m_rot + item.spin_offset),
 					RoxMath::AngleDeg(0.0f));
-				RoxScene::mesh& m = m_location.modify_mesh(item.loc_idx, false);
-				m.set_scale(item.scale);
-				m.set_rot(rot);
-				m.set_pos(item.base_pos - rot.rotate(item.local_center * item.scale));
+				RoxScene::RoxMesh& m = m_location.modifyMesh(item.loc_idx, false);
+				m.setScale(item.scale);
+				m.setRot(rot);
+				m.setPos(item.base_pos - rot.rotate(item.local_center * item.scale));
 			}
 		}
 		else
@@ -213,9 +213,9 @@ private:
 				RoxMath::AngleDeg(15.0f),
 				RoxMath::AngleDeg(m_rot),
 				RoxMath::AngleDeg(0.0f));
-			m_single_mesh.set_scale(m_single_scale);
-			m_single_mesh.set_rot(rot);
-			m_single_mesh.set_pos(-rot.rotate(m_single_center * m_single_scale));
+			m_single_mesh.setScale(m_single_scale);
+			m_single_mesh.setRot(rot);
+			m_single_mesh.setPos(-rot.rotate(m_single_center * m_single_scale));
 		}
 	}
 
@@ -252,8 +252,8 @@ private:
 		for (size_t i = 0; i < kSceneItems.size(); ++i)
 		{
 			const SceneItemSpec& spec = kSceneItems[i];
-			const int loc_idx = m_location.add_mesh(spec.name, RoxScene::tags(), RoxScene::transform());
-			RoxScene::mesh& mesh = m_location.modify_mesh(loc_idx, false);
+			const int loc_idx = m_location.addMesh(spec.name, RoxScene::RoxTags(), RoxScene::RoxTransform());
+			RoxScene::RoxMesh& mesh = m_location.modifyMesh(loc_idx, false);
 
 			SceneItem item;
 			item.name = spec.name;
@@ -262,14 +262,14 @@ private:
 			item.loc_idx = loc_idx;
 
 			computeLocalBounds(mesh, spec.target_radius, item.local_center, item.scale);
-			mesh.set_scale(item.scale);
+			mesh.setScale(item.scale);
 			prepareMeshMaterials(mesh);
 
 			m_scene_items.push_back(item);
 
-			const RoxMath::Aabb& local_aabb = mesh.get_local_aabb();
+			const RoxMath::Aabb& local_aabb = mesh.getLocalAabb();
 			std::cout << "[SCENE] Item #" << loc_idx << ": " << item.name
-			          << " groups=" << mesh.get_groups_count()
+			          << " groups=" << mesh.getGroupsCount()
 			          << " scale=" << item.scale
 			          << " local_origin=(" << local_aabb.origin.x << ", "
 			          << local_aabb.origin.y << ", " << local_aabb.origin.z << ")"
@@ -300,14 +300,14 @@ private:
 
 		m_current_mesh_name = mesh_name;
 		computeLocalBounds(m_single_mesh, 1.2f, m_single_center, m_single_scale);
-		m_single_mesh.set_scale(m_single_scale);
+		m_single_mesh.setScale(m_single_scale);
 		prepareMeshMaterials(m_single_mesh);
 		applyTransforms();
 		refreshHighlights();
 		updateTitle();
 
 		std::cout << "[MODEL] Loaded " << m_current_mesh_name
-		          << " groups=" << m_single_mesh.get_groups_count()
+		          << " groups=" << m_single_mesh.getGroupsCount()
 		          << " scale=" << m_single_scale << std::endl;
 		return true;
 	}
@@ -346,7 +346,7 @@ private:
 		}
 		else
 		{
-			if (m_single_mesh.get_groups_count() == 0)
+			if (m_single_mesh.getGroupsCount() == 0)
 				loadModelByIndex(m_model_index);
 			else
 			{
@@ -359,14 +359,14 @@ private:
 
 	RoxMath::Ray buildPickRay(int x, int y) const
 	{
-		return RoxScene::get_camera().screen_to_ray(
+		return RoxScene::getCamera().screenToRay(
 			static_cast<float>(x),
 			static_cast<float>(y),
 			static_cast<float>(m_viewport_w),
 			static_cast<float>(m_viewport_h));
 	}
 
-	bool performRaycast(const RoxMath::Ray& ray, int& out_idx, RoxScene::raycast_hit& out_hit) const
+	bool performRaycast(const RoxMath::Ray& ray, int& out_idx, RoxScene::RaycastHit& out_hit) const
 	{
 		if (m_scene_mode)
 			return m_location.raycast(ray, out_idx, out_hit, true);
@@ -388,35 +388,35 @@ private:
 		bool has_debug = false;
 		if (m_hovered_idx >= 0 && m_hovered_idx != m_selected_idx)
 		{
-			const RoxScene::mesh* hovered = findActiveMesh(m_hovered_idx);
-			if (hovered && hovered->has_aabb())
+			const RoxScene::RoxMesh* hovered = findActiveMesh(m_hovered_idx);
+			if (hovered && hovered->hasAabb())
 			{
-				m_debug_draw.addAabb(hovered->get_aabb(), RoxMath::Vector4(0.30f, 0.85f, 1.0f, 1.0f));
+				m_debug_draw.addAabb(hovered->getAabb(), RoxMath::Vector4(0.30f, 0.85f, 1.0f, 1.0f));
 				has_debug = true;
 			}
 		}
 
 		if (m_selected_idx >= 0)
 		{
-			const RoxScene::mesh* selected = findActiveMesh(m_selected_idx);
+			const RoxScene::RoxMesh* selected = findActiveMesh(m_selected_idx);
 			if (selected)
 			{
-				if (selected->has_aabb())
+				if (selected->hasAabb())
 				{
-					m_debug_draw.addAabb(selected->get_aabb(), RoxMath::Vector4(1.0f, 0.85f, 0.10f, 1.0f));
+					m_debug_draw.addAabb(selected->getAabb(), RoxMath::Vector4(1.0f, 0.85f, 0.10f, 1.0f));
 					has_debug = true;
 				}
 
 				if (m_has_last_hit)
 				{
-					const RoxScene::transform& tr = selected->internal().get_transform();
-					const RoxMath::Vector3 wp = tr.transform_vec(m_last_hit_local_point);
-					const RoxMath::Vector3& scale = tr.get_scale();
+					const RoxScene::RoxTransform& tr = selected->internal().getTransform();
+					const RoxMath::Vector3 wp = tr.transformVec(m_last_hit_local_point);
+					const RoxMath::Vector3& scale = tr.getScale();
 					RoxMath::Vector3 wn = m_last_hit_local_normal;
 					if (fabsf(scale.x) > 1.0e-6f && fabsf(scale.y) > 1.0e-6f && fabsf(scale.z) > 1.0e-6f)
 					{
 						const RoxMath::Vector3 inv_scale(1.0f / scale.x, 1.0f / scale.y, 1.0f / scale.z);
-						wn = tr.get_rot().rotate(m_last_hit_local_normal * inv_scale);
+						wn = tr.getRot().rotate(m_last_hit_local_normal * inv_scale);
 						if (wn.lengthSq() > 1.0e-12f)
 							wn.normalize();
 					}
@@ -454,7 +454,7 @@ private:
 		debug_state.blend = false;
 		debug_state.cull_face = false;
 		RoxRender::setState(debug_state);
-		RoxRender::setModelViewMatrix(RoxScene::get_camera().get_view_matrix());
+		RoxRender::setModelViewMatrix(RoxScene::getCamera().getViewMatrix());
 		m_debug_draw.draw();
 	}
 
@@ -477,14 +477,14 @@ private:
 		const unsigned char white_pixel[4] = { 255, 255, 255, 255 };
 		m_white_tex.build(white_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
 
-		RoxScene::get_camera().set_proj(
+		RoxScene::getCamera().setProj(
 			60.0f,
 			static_cast<float>(m_viewport_w) / static_cast<float>(m_viewport_h),
 			0.1f,
 			100.0f);
 		updateCamera();
 
-		RoxScene::mesh::register_load_function(RoxScene::mesh::load_nms);
+		RoxScene::RoxMesh::registerLoadFunction(RoxScene::RoxMesh::loadNms);
 
 		std::cout << "Controls: Left-Click select object, Tab toggle Scene/Single mode, Left/Right or 1-7 switch model, Space pause rotation, Scroll zoom, Esc quit"
 		          << std::endl;
@@ -560,7 +560,7 @@ private:
 
 		m_viewport_w = w;
 		m_viewport_h = h;
-		RoxScene::get_camera().set_proj(60.0f, float(w) / float(h), 0.1f, 100.0f);
+		RoxScene::getCamera().setProj(60.0f, float(w) / float(h), 0.1f, 100.0f);
 	}
 
 	void onFree() override
@@ -641,7 +641,7 @@ private:
 
 		const RoxMath::Ray ray = buildPickRay(x, y);
 		int hover_idx = -1;
-		RoxScene::raycast_hit hit;
+		RoxScene::RaycastHit hit;
 		if (!performRaycast(ray, hover_idx, hit))
 			hover_idx = -1;
 
@@ -658,7 +658,7 @@ private:
 		{
 			const RoxMath::Ray ray = buildPickRay(m_mouse_x, m_mouse_y);
 			int hit_idx = -1;
-			RoxScene::raycast_hit hit;
+			RoxScene::RaycastHit hit;
 
 			if (performRaycast(ray, hit_idx, hit))
 			{
@@ -666,12 +666,12 @@ private:
 				m_hovered_idx = hit_idx;
 				m_has_last_hit = true;
 
-				const RoxScene::mesh* hit_mesh = findActiveMesh(hit_idx);
+				const RoxScene::RoxMesh* hit_mesh = findActiveMesh(hit_idx);
 				if (hit_mesh)
 				{
-					const RoxScene::transform& tr = hit_mesh->internal().get_transform();
-					m_last_hit_local_point = tr.inverse_transform(hit.point);
-					RoxMath::Vector3 local_n = tr.get_rot().rotateInv(hit.normal) * tr.get_scale();
+					const RoxScene::RoxTransform& tr = hit_mesh->internal().getTransform();
+					m_last_hit_local_point = tr.inverseTransform(hit.point);
+					RoxMath::Vector3 local_n = tr.getRot().rotateInv(hit.normal) * tr.getScale();
 					if (local_n.lengthSq() > 1.0e-12f)
 						local_n.normalize();
 					else
@@ -688,7 +688,7 @@ private:
 
 				const char* item_name = getActiveItemName(hit_idx);
 				const char* group_name = (hit_mesh && hit.group_idx >= 0)
-					? hit_mesh->get_group_name(hit.group_idx)
+					? hit_mesh->getGroupName(hit.group_idx)
 					: "";
 				std::cout << std::fixed << std::setprecision(3)
 				          << "[PICK] Hit item #" << hit_idx << " (" << item_name << ")"
@@ -737,11 +737,11 @@ public:
 	}
 
 private:
-	RoxScene::location m_location;
+	RoxScene::RoxLocation m_location;
 	std::vector<SceneItem> m_scene_items;
 
-	RoxScene::mesh m_single_mesh;
-	RoxScene::texture m_white_tex;
+	RoxScene::RoxMesh m_single_mesh;
+	RoxScene::RoxTexture m_white_tex;
 	RoxRender::RoxDebugDraw m_debug_draw;
 
 	RoxMath::Vector3 m_single_center;
