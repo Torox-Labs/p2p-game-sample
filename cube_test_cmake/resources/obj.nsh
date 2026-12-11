@@ -3,6 +3,7 @@
 @uniform u_ks "Ks" =0.5,0.5,0.5,1.0
 @uniform u_ns "Ns" =32.0,0.0,0.0,0.0
 @uniform u_use_tex "use_tex" =0.0,0.0,0.0,0.0
+@uniform u_highlight "highlight" =0.0,0.0,0.0,0.0
 
 @all
 
@@ -33,6 +34,7 @@ uniform vec4 u_kd;
 uniform vec4 u_ks;
 uniform vec4 u_ns;
 uniform vec4 u_use_tex;
+uniform vec4 u_highlight;
 
 out vec4 FragColor;
 
@@ -73,5 +75,13 @@ void main()
     vec3 diffuse = baseColor * (keyDiff * 0.75 + fillDiff * 0.20);
     vec3 specular = specColor * spec * 0.35;
 
-    FragColor = vec4(ambient + diffuse + specular, 1.0);
+    vec3 litColor = ambient + diffuse + specular;
+    if (u_highlight.w > 0.001)
+    {
+        float rim = pow(1.0 - max(dot(N, viewDir), 0.0), 2.0);
+        float blend = clamp(u_highlight.w * (0.45 + 0.55 * rim), 0.0, 0.85);
+        litColor = mix(litColor, u_highlight.rgb, blend);
+    }
+
+    FragColor = vec4(litColor, 1.0);
 }
