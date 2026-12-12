@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(cube_test CXX)
+project(cube_test LANGUAGES C CXX)
 
 # ====== Set C++ Standard ======
 set(CMAKE_CXX_STANDARD 17)
@@ -19,17 +19,55 @@ else()
     message(FATAL_ERROR "Unsupported platform")
 endif()
 
-# ====== Set Rox Engine Build Path (Early Definition) ======
-set(ROX_ENGINE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine" CACHE PATH "Path to rox-engine source directory")
-if(NOT DEFINED ROX_ENGINE_BUILD_PATH)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
-        set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
-    elseif(EXISTS "${ROX_ENGINE_PATH}/build")
-        set(_default_rox_build "${ROX_ENGINE_PATH}/build")
+# ====== Build Type Configuration ======
+get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CMAKE_BUILD_TYPE AND NOT _is_multi_config)
+    set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Choose the type of build." FORCE)
+endif()
+
+# ====== Rox Engine Integration ======
+option(ROX_INCLUDE_ENGINE "Include and build the rox-engine CMake project as part of this solution" ON)
+option(ROX_FETCH_ENGINE "Automatically fetch rox-engine from GitHub if ROX_ENGINE_PATH is not found locally" ON)
+set(ROX_ENGINE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine" CACHE PATH "Path to local rox-engine source directory")
+set(ROX_ENGINE_GIT_REPOSITORY "https://github.com/Torox-Labs/rox-engine.git" CACHE STRING "Git repository URL for rox-engine fallback fetch")
+set(ROX_ENGINE_GIT_TAG "master" CACHE STRING "Git branch/tag/commit for rox-engine fallback fetch")
+
+if(ROX_INCLUDE_ENGINE)
+    if(EXISTS "${ROX_ENGINE_PATH}/CMakeLists.txt")
+        message(STATUS "Including local rox-engine project from: ${ROX_ENGINE_PATH}")
+        set(ROX_ENGINE_SOURCE_DIR "${ROX_ENGINE_PATH}")
+        add_subdirectory("${ROX_ENGINE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/rox-engine")
+    elseif(ROX_FETCH_ENGINE)
+        message(STATUS "Local rox-engine not found at ${ROX_ENGINE_PATH}; fetching from ${ROX_ENGINE_GIT_REPOSITORY} (${ROX_ENGINE_GIT_TAG})")
+        include(FetchContent)
+        FetchContent_Declare(
+            rox_engine
+            GIT_REPOSITORY "${ROX_ENGINE_GIT_REPOSITORY}"
+            GIT_TAG        "${ROX_ENGINE_GIT_TAG}"
+            GIT_SHALLOW    TRUE
+        )
+        FetchContent_MakeAvailable(rox_engine)
+        set(ROX_ENGINE_SOURCE_DIR "${rox_engine_SOURCE_DIR}")
     else()
-        set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+        message(FATAL_ERROR
+            "rox-engine not found at '${ROX_ENGINE_PATH}'. "
+            "Clone Torox-Labs/rox-engine there, pass -DROX_ENGINE_PATH=<path>, "
+            "enable -DROX_FETCH_ENGINE=ON, or pass -DROX_INCLUDE_ENGINE=OFF "
+            "with -DROX_ENGINE_BUILD_PATH=<path> to link a pre-built engine."
+        )
     endif()
-    set(ROX_ENGINE_BUILD_PATH "${_default_rox_build}" CACHE PATH "Path to rox-engine build directory")
+else()
+    set(ROX_ENGINE_SOURCE_DIR "${ROX_ENGINE_PATH}")
+    if(NOT DEFINED ROX_ENGINE_BUILD_PATH)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+            set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+        elseif(EXISTS "${ROX_ENGINE_PATH}/build")
+            set(_default_rox_build "${ROX_ENGINE_PATH}/build")
+        else()
+            set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+        endif()
+        set(ROX_ENGINE_BUILD_PATH "${_default_rox_build}" CACHE PATH "Path to pre-built rox-engine build directory")
+    endif()
 endif()
 
 # ====== Source and Include Directories ======
@@ -124,106 +162,57 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${SOURCE_DIR})
 
 # Add Rox Engine include directories
 target_include_directories(${PROJECT_NAME} PRIVATE
-    ${ROX_ENGINE_PATH}/Engine
-    ${ROX_ENGINE_PATH}/Engine/RoxCore
-    ${ROX_ENGINE_PATH}/Engine/RoxGraphics
+    ${ROX_ENGINE_SOURCE_DIR}/Engine
+    ${ROX_ENGINE_SOURCE_DIR}/Engine/RoxCore
+    ${ROX_ENGINE_SOURCE_DIR}/Engine/RoxGraphics
 )
 
-# ====== Build Type Configuration ======
-get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-if(NOT CMAKE_BUILD_TYPE AND NOT _is_multi_config AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Choose the type of build." FORCE)
-endif()
-
-if(_is_multi_config OR CMAKE_CONFIGURATION_TYPES)
-    set(ROX_LIB_DIR "${ROX_ENGINE_BUILD_PATH}/lib/$<CONFIG>")
-    set(ROX_BIN_DIR "${ROX_ENGINE_BUILD_PATH}/bin/$<CONFIG>")
+# ====== Link Rox Engine Libraries ======
+if(ROX_INCLUDE_ENGINE)
+    message(STATUS "Linking against in-tree rox-engine CMake targets")
+    # Link the engine static module targets in topological order.
+    # The empty rox_engine SHARED target is still part of the solution/ALL_BUILD,
+    # but is not linked directly here because rox_engine.h checks ROX_ENGINE_EXPORTS
+    # (not CMake's rox_engine_EXPORTS), so MSVC produces no rox_engine.lib import library.
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        RoxApp
+        RoxScene
+        RoxInput
+        RoxRender
+        RoxResources
+        RoxFormats
+        RoxSystem
+        RoxMath
+        RoxMemory
+        RoxLogger
+    )
 else()
-    set(ROX_LIB_DIR "${ROX_ENGINE_BUILD_PATH}/lib/${CMAKE_BUILD_TYPE}")
-    set(ROX_BIN_DIR "${ROX_ENGINE_BUILD_PATH}/bin/${CMAKE_BUILD_TYPE}")
-endif()
+    if(_is_multi_config)
+        set(ROX_LIB_DIR "${ROX_ENGINE_BUILD_PATH}/lib/$<CONFIG>")
+        set(ROX_BIN_DIR "${ROX_ENGINE_BUILD_PATH}/bin/$<CONFIG>")
+    else()
+        set(ROX_LIB_DIR "${ROX_ENGINE_BUILD_PATH}/lib/${CMAKE_BUILD_TYPE}")
+        set(ROX_BIN_DIR "${ROX_ENGINE_BUILD_PATH}/bin/${CMAKE_BUILD_TYPE}")
+    endif()
 
-# Debug output
-message(STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
-message(STATUS "ROX_LIB_DIR: ${ROX_LIB_DIR}")
-message(STATUS "ROX_ENGINE_BUILD_PATH: ${ROX_ENGINE_BUILD_PATH}")
+    message(STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
+    message(STATUS "ROX_LIB_DIR: ${ROX_LIB_DIR}")
+    message(STATUS "ROX_ENGINE_BUILD_PATH: ${ROX_ENGINE_BUILD_PATH}")
 
-# ====== Platform-Specific Library Extensions ======
-if(PLATFORM_WINDOWS)
-    if(MSVC)
-        set(LIB_PREFIX "")
-        set(STATIC_LIB_EXT ".lib")
-        set(ENGINE_LIB_NAME "rox_engine")
+    if(PLATFORM_WINDOWS)
+        if(MSVC)
+            set(LIB_PREFIX "")
+            set(STATIC_LIB_EXT ".lib")
+        else()
+            set(LIB_PREFIX "lib")
+            set(STATIC_LIB_EXT ".a")
+        endif()
     else()
         set(LIB_PREFIX "lib")
         set(STATIC_LIB_EXT ".a")
-        set(ENGINE_LIB_NAME "librox_engine")
-    endif()
-    set(SHARED_LIB_EXT ".dll")
-elseif(PLATFORM_LINUX)
-    set(LIB_PREFIX "lib")
-    set(STATIC_LIB_EXT ".a")
-    set(SHARED_LIB_EXT ".so")
-    set(ENGINE_LIB_NAME "librox_engine")
-elseif(PLATFORM_MACOS)
-    set(LIB_PREFIX "lib")
-    set(STATIC_LIB_EXT ".a")
-    set(SHARED_LIB_EXT ".dylib")
-    set(ENGINE_LIB_NAME "librox_engine")
-endif()
-
-# ====== Link Libraries ======
-if(PLATFORM_WINDOWS)
-    # Windows linking
-    target_link_libraries(${PROJECT_NAME} PRIVATE
-        # Main engine library first
-        ${ROX_LIB_DIR}/${ENGINE_LIB_NAME}${STATIC_LIB_EXT}
-
-        # Rox libraries in dependency order
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxApp${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxScene${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxInput${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxRender${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxResources${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxFormats${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxSystem${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxMath${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxMemory${STATIC_LIB_EXT}
-        ${ROX_LIB_DIR}/${LIB_PREFIX}RoxLogger${STATIC_LIB_EXT}
-
-        # Windows system libraries
-        opengl32
-        gdi32
-        user32
-        kernel32
-        shell32
-        ole32
-        oleaut32
-        uuid
-        comdlg32
-        advapi32
-        winmm
-    )
-
-    # Windows-specific compiler flags
-    if(MSVC)
-        target_compile_definitions(${PROJECT_NAME} PRIVATE
-            _CRT_SECURE_NO_WARNINGS
-            WIN32_LEAN_AND_MEAN
-            NOMINMAX
-        )
-        target_compile_options(${PROJECT_NAME} PRIVATE
-            /W3
-            /permissive-
-        )
     endif()
 
-else()
-    # Linux/macOS linking
     target_link_libraries(${PROJECT_NAME} PRIVATE
-        # Main engine library first
-        ${ROX_LIB_DIR}/${ENGINE_LIB_NAME}${SHARED_LIB_EXT}
-
         # High-level libraries
         ${ROX_LIB_DIR}/${LIB_PREFIX}RoxApp${STATIC_LIB_EXT}
         ${ROX_LIB_DIR}/${LIB_PREFIX}RoxScene${STATIC_LIB_EXT}
@@ -240,35 +229,63 @@ else()
         ${ROX_LIB_DIR}/${LIB_PREFIX}RoxMemory${STATIC_LIB_EXT}
         ${ROX_LIB_DIR}/${LIB_PREFIX}RoxLogger${STATIC_LIB_EXT}
     )
+endif()
 
-    # Linux-specific libraries and RPATH (OpenGL/GLX is loaded at runtime via dlopen)
-    if(PLATFORM_LINUX)
-        find_package(X11 REQUIRED)
-        find_package(Threads REQUIRED)
-        target_link_libraries(${PROJECT_NAME} PRIVATE
-            ${X11_LIBRARIES}
-            ${CMAKE_DL_LIBS}
-            Threads::Threads
+# ====== Platform-Specific System Libraries and Flags ======
+if(PLATFORM_WINDOWS)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        opengl32
+        gdi32
+        user32
+        kernel32
+        shell32
+        ole32
+        oleaut32
+        uuid
+        comdlg32
+        advapi32
+        winmm
+    )
+
+    if(MSVC)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE
+            _CRT_SECURE_NO_WARNINGS
+            WIN32_LEAN_AND_MEAN
+            NOMINMAX
         )
+        target_compile_options(${PROJECT_NAME} PRIVATE
+            /W3
+            /permissive-
+        )
+    endif()
+elseif(PLATFORM_LINUX)
+    # OpenGL/GLX is loaded at runtime via dlopen in RoxLinuxAdapter
+    find_package(X11 REQUIRED)
+    find_package(Threads REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        ${X11_LIBRARIES}
+        ${CMAKE_DL_LIBS}
+        Threads::Threads
+    )
+    if(NOT ROX_INCLUDE_ENGINE)
         set_target_properties(${PROJECT_NAME} PROPERTIES
             BUILD_RPATH "${ROX_LIB_DIR}"
             INSTALL_RPATH "$ORIGIN/../lib"
         )
     endif()
+elseif(PLATFORM_MACOS)
+    find_library(COCOA_FRAMEWORK Cocoa)
+    find_library(OPENGL_FRAMEWORK OpenGL)
+    find_library(IOKIT_FRAMEWORK IOKit)
+    find_library(COREVIDEO_FRAMEWORK CoreVideo)
 
-    # macOS-specific frameworks
-    if(PLATFORM_MACOS)
-        find_library(COCOA_FRAMEWORK Cocoa)
-        find_library(OPENGL_FRAMEWORK OpenGL)
-        find_library(IOKIT_FRAMEWORK IOKit)
-        find_library(COREVIDEO_FRAMEWORK CoreVideo)
-
-        target_link_libraries(${PROJECT_NAME} PRIVATE
-            ${COCOA_FRAMEWORK}
-            ${OPENGL_FRAMEWORK}
-            ${IOKIT_FRAMEWORK}
-            ${COREVIDEO_FRAMEWORK}
-        )
+    target_link_libraries(${PROJECT_NAME} PRIVATE
+        ${COCOA_FRAMEWORK}
+        ${OPENGL_FRAMEWORK}
+        ${IOKIT_FRAMEWORK}
+        ${COREVIDEO_FRAMEWORK}
+    )
+    if(NOT ROX_INCLUDE_ENGINE)
         set_target_properties(${PROJECT_NAME} PROPERTIES
             BUILD_RPATH "${ROX_LIB_DIR}"
             INSTALL_RPATH "@executable_path/../lib"
@@ -277,6 +294,8 @@ else()
 endif()
 
 # ====== Organize Files in IDE ======
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+set_property(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT ${PROJECT_NAME})
 # Create source groups for better organization in Visual Studio/other IDEs
 source_group("Source Files" FILES ${CPP_SOURCES})
 source_group("Header Files" FILES ${HEADER_FILES})
@@ -437,7 +456,7 @@ if(EXISTS "${SHADERS_DIR}")
 endif()
 
 # ====== Windows-specific DLL copying ======
-if(PLATFORM_WINDOWS)
+if(PLATFORM_WINDOWS AND NOT ROX_INCLUDE_ENGINE)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/copy_rox_dlls.cmake"
         "file(GLOB _dlls \"\${BIN_DIR}/*.dll\" \"\${LIB_DIR}/*.dll\")\n"
         "foreach(_dll IN LISTS _dlls)\n"
