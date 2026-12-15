@@ -78,7 +78,8 @@ file(GLOB_RECURSE SHADER_FILES
 
 # Collect resource files for IDE integration
 file(GLOB_RECURSE RESOURCE_FILES 
-    "${RESOURCES_DIR}/*.nms"
+    "${RESOURCES_DIR}/*.rms"
+    "${RESOURCES_DIR}/*.ran"
     "${RESOURCES_DIR}/*.txt"
     "${RESOURCES_DIR}/*.dds"
     "${RESOURCES_DIR}/*.tga"
@@ -92,7 +93,7 @@ file(GLOB_RECURSE RESOURCE_FILES
     "${RESOURCES_DIR}/*.wav"
     "${RESOURCES_DIR}/*.ogg"
     "${RESOURCES_DIR}/*.mp3"
-    "${RESOURCES_DIR}/*.nsh"
+    "${RESOURCES_DIR}/*.rsh"
 )
 
 # Debug output for found files
