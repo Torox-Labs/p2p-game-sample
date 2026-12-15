@@ -1,4 +1,4 @@
 @pass "default"
-shader="obj.nsh"
+shader="obj.rsh"
 zwrite=true
 depth_test=true

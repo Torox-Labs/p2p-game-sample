@@ -29,13 +29,13 @@
 namespace
 {
 	const std::array<const char*, 7> kModels = {
-		"spaceship.nms",
-		"cube.nms",
-		"crate.nms",
-		"Rubik.nms",
-		"sniper.nms",
-		"obj.nms",
-		"cube_2.nms"
+		"spaceship.rms",
+		"cube.rms",
+		"crate.rms",
+		"Rubik.rms",
+		"sniper.rms",
+		"obj.rms",
+		"cube_2.rms"
 	};
 
 	struct SceneItemSpec
@@ -49,10 +49,10 @@ namespace
 	};
 
 	const std::array<SceneItemSpec, 4> kSceneItems = {{
-		{ "spaceship.nms", -2.20f,  0.20f, -0.20f, 0.72f,   0.0f },
-		{ "crate.nms",     -0.75f, -0.15f,  0.25f, 0.62f,  35.0f },
-		{ "Rubik.nms",      0.75f,  0.15f,  0.15f, 0.62f,  70.0f },
-		{ "cube.nms",       2.20f, -0.10f, -0.20f, 0.65f, 110.0f }
+		{ "spaceship.rms", -2.20f,  0.20f, -0.20f, 0.72f,   0.0f },
+		{ "crate.rms",     -0.75f, -0.15f,  0.25f, 0.62f,  35.0f },
+		{ "Rubik.rms",      0.75f,  0.15f,  0.15f, 0.62f,  70.0f },
+		{ "cube.rms",       2.20f, -0.10f, -0.20f, 0.65f, 110.0f }
 	}};
 
 	const RoxMath::Vector4 kNoHighlight(0.0f, 0.0f, 0.0f, 0.0f);
@@ -294,7 +294,7 @@ private:
 		m_single_mesh.unload();
 		if (!m_single_mesh.load(mesh_name))
 		{
-			std::cerr << "Failed to load NMS mesh file: " << mesh_name << std::endl;
+			std::cerr << "Failed to load RMS mesh file: " << mesh_name << std::endl;
 			return false;
 		}
 
@@ -484,7 +484,7 @@ private:
 			100.0f);
 		updateCamera();
 
-		RoxScene::RoxMesh::registerLoadFunction(RoxScene::RoxMesh::loadNms);
+		RoxScene::RoxMesh::registerLoadFunction(RoxScene::RoxMesh::loadRms);
 
 		std::cout << "Controls: Left-Click select object, Tab toggle Scene/Single mode, Left/Right or 1-7 switch model, Space pause rotation, Scroll zoom, Esc quit"
 		          << std::endl;

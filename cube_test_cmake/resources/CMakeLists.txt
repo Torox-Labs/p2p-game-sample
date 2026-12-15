@@ -1,5 +1,5 @@
 # ====== Define Sources ======
-file(GLOB_RECURSE RESOURCE_SRC "*.nms" "*.tga" "*.png" "*.jpg" "*.glsl" "*.vert" "*.frag" "*.geom" "*.comp")
+file(GLOB_RECURSE RESOURCE_SRC "*.rms" "*.rsh" "*.ran" "*.tga" "*.png" "*.jpg" "*.glsl" "*.vert" "*.frag" "*.geom" "*.comp")
 
 # ====== Add Library ======
 add_library(Resources STATIC ${RESOURCE_SRC})

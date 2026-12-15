@@ -109,9 +109,9 @@ vec3 safeNormal(vec3 n, vec3 viewPos) {
     return N;
 }
 
-// SIMPLIFIED lighting calculation like cube.nsh
+// SIMPLIFIED lighting calculation like cube.rsh
 vec3 calculateLighting(vec3 baseColor, vec3 N, vec3 worldPos, vec3 specularColor, float shininess) {
-    // Light setup (similar to cube.nsh)
+    // Light setup (similar to cube.rsh)
     vec3 lightPos = vec3(2.0, 2.0, 2.0); // Light position
     vec3 lightColor = vec3(1.0, 1.0, 1.0); // White light
     
@@ -157,7 +157,7 @@ void main()
     
     Material mat = getMaterial(materialId);
     
-    // SINGLE light calculation (like cube.nsh)
+    // SINGLE light calculation (like cube.rsh)
     vec3 finalColor = calculateLighting(mat.Kd, norm, outWorldPos, mat.Ks, mat.Ns);
     
     // Add ambient contribution
