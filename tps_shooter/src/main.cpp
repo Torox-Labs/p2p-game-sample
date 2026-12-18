@@ -15,7 +15,18 @@
 #include <RoxResources/RoxResources.h>
 #include <RoxSystem/RoxSystem.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -31,11 +42,74 @@ public:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+
     bool onSplash() override
     {
         RoxRender::setClearColor(0.11f, 0.14f, 0.19f, 1.0f);
         RoxRender::clear(true, true);
         return true;
+    }
+
+    void warpClientMouse(int cx, int cy)
+    {
+#ifdef _WIN32
+        HWND hwnd = GetActiveWindow();
+        if (!hwnd)
+            return;
+        POINT pt = { cx, cy };
+        if (ClientToScreen(hwnd, &pt))
+            SetCursorPos(pt.x, pt.y);
+#else
+        setMousePos(cx, cy);
+#endif
+    }
+
+    void applyCursorLockState(bool locked)
+    {
+        m_input.setMouseLocked(locked);
+
+#ifdef _WIN32
+        if (locked)
+        {
+            HWND hwnd = GetActiveWindow();
+            if (hwnd)
+            {
+                RECT rc;
+                if (GetClientRect(hwnd, &rc))
+                {
+                    POINT tl = { rc.left, rc.top };
+                    POINT br = { rc.right, rc.bottom };
+                    ClientToScreen(hwnd, &tl);
+                    ClientToScreen(hwnd, &br);
+                    RECT screenRc = { tl.x, tl.y, br.x, br.y };
+                    ClipCursor(&screenRc);
+                }
+            }
+            if (!m_cursorHidden)
+            {
+                ShowCursor(FALSE);
+                m_cursorHidden = true;
+            }
+        }
+        else
+        {
+            ClipCursor(nullptr);
+            if (m_cursorHidden)
+            {
+                ShowCursor(TRUE);
+                m_cursorHidden = false;
+            }
+        }
+#endif
+
+        if (locked && m_viewportW > 0 && m_viewportH > 0)
+        {
+            m_input.primeCenterWarp(
+                static_cast<int>(m_viewportW / 2),
+                static_cast<int>(m_viewportH / 2),
+                [this](int cx, int cy) { warpClientMouse(cx, cy); });
+        }
     }
 
     void onInit() override
@@ -75,7 +149,9 @@ private:
         }
 
         // Start unlocked if running automated smoke test so we don't fight Xvfb cursor
-        m_input.setMouseLocked(m_smokeFramesLimit <= 0);
+        applyCursorLockState(m_smokeFramesLimit <= 0);
+        m_lastFrameTime = Clock::now();
+        m_hasLastFrameTime = true;
 
         std::cout << "[TPS] Ready! Controls:\n"
                   << "  WASD move | Mouse aim | Shift sprint | C/Ctrl crouch | Space jump\n"
@@ -120,13 +196,31 @@ private:
         if (f == 11) { m_toggles.orbitMode = true; m_camera.setOrbitMode(true); }
     }
 
+    float computeFrameDtSec(unsigned int fallbackDtMs)
+    {
+        const Clock::time_point now = Clock::now();
+        if (!m_hasLastFrameTime)
+        {
+            m_lastFrameTime = now;
+            m_hasLastFrameTime = true;
+            const float f = static_cast<float>(fallbackDtMs) * 0.001f;
+            return std::clamp(f, 0.001f, 0.05f);
+        }
+
+        const double elapsedSec = std::chrono::duration<double>(now - m_lastFrameTime).count();
+        m_lastFrameTime = now;
+        // High-precision delta eliminates Windows timeGetTime() 15ms stutter and high-FPS dtMs==0 spikes
+        return std::clamp(static_cast<float>(elapsedSec), 0.0001f, 0.05f);
+    }
+
     void onFrame(unsigned int dtMs) override
     {
         if (m_smokeFramesLimit > 0)
             driveSmokeTestFrame();
 
-        const unsigned int clampedMs = (dtMs > 50) ? 50 : ((dtMs == 0) ? 16 : dtMs);
-        const float dtSec = static_cast<float>(clampedMs) * 0.001f;
+        const float dtSec = (m_smokeFramesLimit > 0)
+            ? std::clamp((dtMs > 0 ? static_cast<float>(dtMs) : 16.0f) * 0.001f, 0.001f, 0.05f)
+            : computeFrameDtSec(dtMs);
 
         handleToggles();
 
@@ -145,7 +239,10 @@ private:
         move.jumpPressed = m_input.wasKeyPressed(::RoxInput::KEY_SPACE);
         move.ads = m_input.isMouseHeld(::RoxInput::MOUSE_RIGHT);
 
-        // Update player physics & state
+        // 1. Apply mouse look & zoom FIRST so movement and aim react on the same frame
+        m_camera.updateOrientation(dtSec, lookDx, lookDy, scrollDy);
+
+        // 2. Update player physics & state using fresh camera aim angles
         m_player.update(
             dtSec, move,
             m_camera.getAimYaw(), m_camera.getAimPitch(),
@@ -155,24 +252,33 @@ private:
 
         const tps::CharacterSimState& sim = m_player.getState();
 
-        // Update camera spring-arm & projection
-        m_camera.update(dtSec, sim.pos, sim.crouching, sim.ads,
-                        m_arena.getObstacles(), lookDx, lookDy, scrollDy);
+        // 3. Position camera spring-arm using fresh player pos & smooth crouch blend
+        m_camera.updatePosition(dtSec, sim.pos, sim.crouchBlend, sim.ads, m_arena.getObstacles());
         m_camera.applyToSceneCamera(m_viewportW, m_viewportH);
 
-        // Fire / reload triggers
+        // 4. Reload trigger & character animation evaluation
         bool reloadTriggered = m_input.wasKeyPressed(::RoxInput::KEY_R) &&
                                (m_weapons.getAmmo() < m_weapons.getMaxAmmo());
         if (!m_animator.isReloading() && m_weapons.getAmmo() == 0)
             reloadTriggered = true;
 
-        bool fireTriggered = false;
+        bool magEventFired = false;
+        m_animator.setTransform(sim.pos, sim.bodyYaw);
+        m_animator.update(dtSec, sim, m_toggles, m_weapons.getForegripLocalOffset(),
+                          false, reloadTriggered, magEventFired);
+        if (magEventFired)
+            m_weapons.refillAmmo();
+
+        // 5. Attach active weapon to fresh live weapon_socket bone BEFORE firing
+        m_weapons.update(dtSec, m_animator.getWeaponSocketWorldPos(), m_animator.getWeaponSocketWorldRot());
+
+        // 6. Fire using fresh camera center ray and fresh muzzle world position
         if (m_input.isMouseHeld(::RoxInput::MOUSE_LEFT) && !m_toggles.orbitMode)
         {
             tps::HitResult hit;
             if (m_weapons.tryFire(m_camera.getCenterRay(), m_animator.isReloading(), m_arena, hit))
             {
-                fireTriggered = true;
+                m_animator.triggerRecoil();
                 m_camera.addRecoilKick(m_weapons.getConfig().recoilKickRad);
                 if (hit.dummyIndex >= 0)
                 {
@@ -184,21 +290,10 @@ private:
             }
         }
 
-        // Update character animation graph (layers 0..5, masks, aim pitch, CCD IK)
-        bool magEventFired = false;
-        m_animator.setTransform(sim.pos, sim.bodyYaw);
-        m_animator.update(dtSec, sim, m_toggles, m_weapons.getForegripLocalOffset(),
-                          fireTriggered, reloadTriggered, magEventFired);
-        if (magEventFired)
-            m_weapons.refillAmmo();
-
-        // Attach active weapon to live weapon_socket bone
-        m_weapons.update(dtSec, m_animator.getWeaponSocketWorldPos(), m_animator.getWeaponSocketWorldRot());
-
-        // Update arena & target dummies
+        // 7. Update arena & target dummies
         m_arena.update(dtSec);
 
-        // Render frame
+        // 8. Render frame (crosshair expands smoothly with live recoil pitch)
         RoxRender::clear(true, true);
         m_arena.draw();
         m_animator.draw();
@@ -206,17 +301,17 @@ private:
         m_debugHud.render3D(m_animator, m_arena, m_weapons, m_toggles);
         m_debugHud.render2D(m_viewportW, m_viewportH, sim, m_animator.getTelemetry(),
                             m_weapons, m_toggles, m_camera.getAdsBlend(),
-                            m_camera.getAdsBlend() * 0.0f + (fireTriggered ? 0.03f : 0.0f));
+                            m_camera.getRecoilPitch());
 
         // Window title telemetry (~4 Hz)
         ++m_fpsCounter;
-        m_fpsTimerMs += dtMs;
-        if (m_fpsTimerMs >= 250)
+        m_fpsTimerSec += dtSec;
+        if (m_fpsTimerSec >= 0.25f)
         {
-            const int fps = (m_fpsTimerMs > 0) ? static_cast<int>((m_fpsCounter * 1000u) / m_fpsTimerMs) : 0;
+            const int fps = (m_fpsTimerSec > 0.0f) ? static_cast<int>(m_fpsCounter / m_fpsTimerSec) : 0;
             updateWindowTitle(fps);
             m_fpsCounter = 0;
-            m_fpsTimerMs = 0;
+            m_fpsTimerSec = 0.0f;
         }
 
         m_input.endFrame();
@@ -242,8 +337,10 @@ private:
         const auto& tel = m_animator.getTelemetry();
         std::ostringstream os;
         os << "Rox TPS Sandbox | " << tps::locomotionStateName(tel.loco)
+           << (sim.movingBackward ? " [BACK]" : "")
            << (sim.ads ? " [ADS]" : "")
            << (sim.reloading ? " [RELOAD]" : "")
+           << " | " << (m_input.isMouseLocked() ? "MOUSE:LOCKED" : "MOUSE:RMB-DRAG")
            << " | " << tps::weaponSlotName(sim.weaponSlot)
            << " " << m_weapons.getAmmo() << "/" << m_weapons.getMaxAmmo()
            << " | F3:" << (m_toggles.masking ? "ON" : "OFF")
@@ -268,6 +365,7 @@ private:
 
     void onFree() override
     {
+        applyCursorLockState(false);
         m_debugHud.release();
         m_weapons.release();
         m_animator.release();
@@ -277,6 +375,7 @@ private:
     void onSuspend() override
     {
         m_input.clearAll();
+        applyCursorLockState(false);
     }
 
     void onKeyDown(unsigned int key, bool pressed) override
@@ -286,13 +385,13 @@ private:
 
         if (key == ::RoxInput::KEY_TAB)
         {
-            m_input.toggleMouseLocked();
+            applyCursorLockState(!m_input.isMouseLocked());
             return;
         }
         if (key == ::RoxInput::KEY_ESCAPE)
         {
             if (m_input.isMouseLocked())
-                m_input.setMouseLocked(false);
+                applyCursorLockState(false);
             else
                 finish();
             return;
@@ -310,7 +409,7 @@ private:
     {
         m_input.onMouseMove(x, y, m_viewportW, m_viewportH, [this](int cx, int cy)
         {
-            setMousePos(cx, cy);
+            warpClientMouse(cx, cy);
         });
     }
 
@@ -333,10 +432,14 @@ private:
     tps::DebugHudRenderer m_debugHud;
     tps::ToggleFlags m_toggles;
 
+    Clock::time_point m_lastFrameTime;
+    bool m_hasLastFrameTime = false;
+    bool m_cursorHidden = false;
+
     unsigned int m_viewportW = 1280;
     unsigned int m_viewportH = 720;
     unsigned int m_fpsCounter = 0;
-    unsigned int m_fpsTimerMs = 0;
+    float m_fpsTimerSec = 0.0f;
     int m_smokeFramesLimit = 0;
     int m_frameCount = 0;
 };

@@ -212,7 +212,9 @@ void ArenaWorld::setDummyHighlight(TargetDummy& d, const RoxMath::Vector4& color
 void ArenaWorld::update(float dtSec)
 {
     const float dt = std::max(dtSec, 0.0f);
-    const unsigned int dtMs = static_cast<unsigned int>(dt * 1000.0f + 0.5f);
+    m_animMsRemainder += static_cast<double>(dt) * 1000.0;
+    const unsigned int dtMs = static_cast<unsigned int>(m_animMsRemainder);
+    m_animMsRemainder -= static_cast<double>(dtMs);
 
     m_location.update(static_cast<int>(dtMs));
 

@@ -243,21 +243,22 @@ void DebugHudRenderer::render2D(unsigned int vpW,
         m_hud2d.addLine(RoxMath::Vector3(cx + o + len, cy + o + len, 0), RoxMath::Vector3(cx + o, cy + o, 0), hmCol);
     }
 
-    // 2. Bottom-left: 6 Animation Layer Weight Bars (L0..L5) + F1..F6 Pips + Speed Bar
+    // 2. Bottom-left: 7 Animation Layer Weight Bars (L0..L6) + F1..F6 Pips + Speed Bar
     const float panelX = 18.0f;
-    const float panelY = h - 138.0f;
-    drawRect(panelX, panelY, 178.0f, 120.0f, RoxMath::Vector4(0.06f, 0.08f, 0.12f, 0.68f));
-    drawRectOutline(panelX, panelY, 178.0f, 120.0f, RoxMath::Vector4(0.35f, 0.45f, 0.58f, 0.75f));
+    const float panelY = h - 151.0f;
+    drawRect(panelX, panelY, 178.0f, 133.0f, RoxMath::Vector4(0.06f, 0.08f, 0.12f, 0.68f));
+    drawRectOutline(panelX, panelY, 178.0f, 133.0f, RoxMath::Vector4(0.35f, 0.45f, 0.58f, 0.75f));
 
-    const RoxMath::Vector4 layerCols[6] = {
+    const RoxMath::Vector4 layerCols[7] = {
         RoxMath::Vector4(0.45f, 0.62f, 0.90f, 0.95f), // L0 Loco Out
         RoxMath::Vector4(0.20f, 0.85f, 0.95f, 0.95f), // L1 Loco Active
-        RoxMath::Vector4(0.30f, 0.90f, 0.45f, 0.95f), // L2 Upper Aim
-        RoxMath::Vector4(1.00f, 0.68f, 0.18f, 0.95f), // L3 Reload
-        RoxMath::Vector4(1.00f, 0.25f, 0.25f, 0.95f), // L4 Additive Recoil
-        RoxMath::Vector4(0.78f, 0.45f, 0.95f, 0.95f), // L5 Bezier Breath
+        RoxMath::Vector4(0.30f, 0.90f, 0.45f, 0.95f), // L2 Upper Hip Aim
+        RoxMath::Vector4(0.20f, 0.75f, 0.55f, 0.95f), // L3 Upper ADS Aim
+        RoxMath::Vector4(1.00f, 0.68f, 0.18f, 0.95f), // L4 Reload
+        RoxMath::Vector4(1.00f, 0.25f, 0.25f, 0.95f), // L5 Additive Recoil
+        RoxMath::Vector4(0.78f, 0.45f, 0.95f, 0.95f), // L6 Bezier Breath
     };
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < 7; ++i)
     {
         const float by = panelY + 10.0f + i * 13.0f;
         drawRect(panelX + 10.0f, by, 158.0f, 8.0f, RoxMath::Vector4(0.14f, 0.17f, 0.22f, 0.85f));
@@ -274,7 +275,7 @@ void DebugHudRenderer::render2D(unsigned int vpW,
     for (int i = 0; i < 6; ++i)
     {
         const float px = panelX + 10.0f + i * 27.0f;
-        const float py = panelY + 93.0f;
+        const float py = panelY + 106.0f;
         const RoxMath::Vector4 pc = states[i]
             ? RoxMath::Vector4(0.20f, 0.95f, 0.60f, 0.95f)
             : RoxMath::Vector4(0.28f, 0.30f, 0.35f, 0.70f);
@@ -284,8 +285,8 @@ void DebugHudRenderer::render2D(unsigned int vpW,
 
     // Speed bar (0.25x..2.0x)
     const float spFrac = std::clamp(telemetry.speedScale / 2.0f, 0.0f, 1.0f);
-    drawRect(panelX + 10.0f, panelY + 106.0f, 158.0f, 6.0f, RoxMath::Vector4(0.14f, 0.17f, 0.22f, 0.85f));
-    drawRect(panelX + 10.0f, panelY + 106.0f, 158.0f * spFrac, 6.0f, RoxMath::Vector4(0.95f, 0.85f, 0.30f, 0.95f));
+    drawRect(panelX + 10.0f, panelY + 119.0f, 158.0f, 6.0f, RoxMath::Vector4(0.14f, 0.17f, 0.22f, 0.85f));
+    drawRect(panelX + 10.0f, panelY + 119.0f, 158.0f * spFrac, 6.0f, RoxMath::Vector4(0.95f, 0.85f, 0.30f, 0.95f));
 
     // 3. Bottom-right: Ammo bar
     const float ammoW = 180.0f;

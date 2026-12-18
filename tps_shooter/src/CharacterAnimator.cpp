@@ -33,9 +33,32 @@ const char* kLocoClipPaths[8] = {
 };
 
 constexpr float kSpeedScales[6] = { 0.25f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
-constexpr float kCrossfadeSec = 0.18f;
+constexpr float kCrossfadeSec = 0.20f;
 constexpr float kReloadDurSec = 1.50f;
 constexpr float kRecoilDurSec = 0.22f;
+
+float smoothstep01(float t)
+{
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+bool isPhaseMatchedLoco(LocomotionState s)
+{
+    return s == LocomotionState::WalkFwd ||
+           s == LocomotionState::RunFwd ||
+           s == LocomotionState::StrafeLeft ||
+           s == LocomotionState::StrafeRight ||
+           s == LocomotionState::CrouchWalk;
+}
+
+RoxMath::Quaternion conjugatePitchToBoneLocal(const RoxMath::Quaternion& unpitchedModelRot, float pitchRad)
+{
+    const RoxMath::Quaternion qPitch(RoxMath::AngleRad(pitchRad), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f));
+    const RoxMath::Quaternion invModel = RoxMath::Quaternion::invert(unpitchedModelRot);
+    RoxMath::Quaternion qLocal = invModel * qPitch * unpitchedModelRot;
+    return qLocal.normalize();
+}
 } // namespace
 
 void populateSkinnedAabbExtends(RoxScene::SharedMesh& sm)
@@ -233,31 +256,35 @@ bool CharacterAnimator::init()
 
     buildBreathingClip();
 
-    // Pre-register layers 0..5 in strictly ascending order on both FK and IK meshes
+    // Pre-register layers 0..6 in strictly ascending order on both FK and IK meshes
     m_currentLoco = LocomotionState::Idle;
     m_prevLoco = LocomotionState::Idle;
     m_crossfadeT = 1.0f;
+    m_adsBlend = 0.0f;
+    m_prevAppliedPitch = 0.0f;
     m_lastMasking = true;
-    m_lastAds = false;
     m_reloading = false;
     m_recoilActive = false;
     m_ikBlend = 0.0f;
+    m_animMsRemainder = 0.0;
 
-    auto setupMesh = [&](RoxScene::RoxMesh& m, std::array<RoxScene::RoxAnimationProxy, 6>& L)
+    auto setupMesh = [&](RoxScene::RoxMesh& m, std::array<RoxScene::RoxAnimationProxy, 7>& L)
     {
         bindClipToLayer(m, L[0], m_locoClips[0], 0, true,  true,  false, true);
         bindClipToLayer(m, L[1], m_locoClips[0], 1, true,  true,  false, true);
         bindClipToLayer(m, L[2], m_upperHipAim,  2, true,  true,  true,  false);
-        bindClipToLayer(m, L[3], m_upperReload,  3, true,  false, true,  false);
-        bindClipToLayer(m, L[4], m_upperRecoil,  4, false, false, true,  false);
-        bindClipToLayer(m, L[5], m_breathClip,   5, false, true,  true,  false);
+        bindClipToLayer(m, L[3], m_upperAdsAim,  3, true,  true,  true,  false);
+        bindClipToLayer(m, L[4], m_upperReload,  4, true,  false, true,  false);
+        bindClipToLayer(m, L[5], m_upperRecoil,  5, false, false, true,  false);
+        bindClipToLayer(m, L[6], m_breathClip,   6, false, true,  true,  false);
 
         L[0]->setWeight(0.0f);
         L[1]->setWeight(1.0f);
         L[2]->setWeight(1.0f);
         L[3]->setWeight(0.0f);
         L[4]->setWeight(0.0f);
-        L[5]->setWeight(0.35f);
+        L[5]->setWeight(0.0f);
+        L[6]->setWeight(0.35f);
     };
 
     setupMesh(m_meshFk, m_fkLayers);
@@ -291,6 +318,17 @@ void CharacterAnimator::setTransform(const RoxMath::Vector3& pos, float bodyYawR
     m_meshIk.setRot(rot);
 }
 
+void CharacterAnimator::triggerRecoil()
+{
+    m_recoilActive = true;
+    m_recoilElapsed = 0.0f;
+    m_meshFk.setAnimTime(0, 5);
+    m_meshIk.setAnimTime(0, 5);
+    m_fkLayers[5]->setWeight(1.0f);
+    m_ikLayers[5]->setWeight(1.0f);
+    m_telemetry.layerWeights[5] = 1.0f;
+}
+
 void CharacterAnimator::cycleTimeScale(int delta)
 {
     m_speedIdx = std::clamp(m_speedIdx + delta, 0, 5);
@@ -311,8 +349,13 @@ void CharacterAnimator::update(float dtSec,
                                bool& outMagEventFired)
 {
     outMagEventFired = false;
-    const float scaledDtSec = std::max(dtSec, 0.0f) * m_timeScale;
-    const unsigned int scaledDtMs = static_cast<unsigned int>(scaledDtSec * 1000.0f + 0.5f);
+    const float clampedDt = std::max(dtSec, 0.0f);
+    const float scaledDtSec = clampedDt * m_timeScale;
+
+    // Accumulate fractional milliseconds so high FPS / slow-mo 0.25x never lose time or stutter
+    m_animMsRemainder += static_cast<double>(scaledDtSec) * 1000.0;
+    const unsigned int scaledDtMs = static_cast<unsigned int>(m_animMsRemainder);
+    m_animMsRemainder -= static_cast<double>(scaledDtMs);
 
     // 1. Masking toggle (F3)
     if (toggles.masking != m_lastMasking)
@@ -324,60 +367,123 @@ void CharacterAnimator::update(float dtSec,
         applyLocoMask(m_ikLayers[1], m_lastMasking);
     }
 
-    // 2. Locomotion state crossfade (layers 0 -> 1, weights sum to 1.0)
+    // 2. Smooth locomotion state crossfade (layers 0 <-> 1) with mid-fade reversal & phase matching
     if (sim.loco != m_currentLoco)
     {
-        const int oldIdx = static_cast<int>(m_currentLoco);
-        const int newIdx = static_cast<int>(sim.loco);
-        const unsigned int oldTimeFk = m_meshFk.getAnimTime(1);
-        const unsigned int oldTimeIk = m_meshIk.getAnimTime(1);
+        if (m_crossfadeT < 0.99f && sim.loco == m_prevLoco)
+        {
+            // Returning to outgoing clip mid-fade: cleanly swap L0 & L1 instead of popping
+            const unsigned int t0Fk = m_meshFk.getAnimTime(0);
+            const unsigned int t1Fk = m_meshFk.getAnimTime(1);
+            const unsigned int t0Ik = m_meshIk.getAnimTime(0);
+            const unsigned int t1Ik = m_meshIk.getAnimTime(1);
+            const float s0 = m_fkLayers[0]->getSpeed();
+            const float s1 = m_fkLayers[1]->getSpeed();
 
-        bindClipToLayer(m_meshFk, m_fkLayers[0], m_locoClips[oldIdx], 0, true, true, false, toggles.masking);
-        bindClipToLayer(m_meshFk, m_fkLayers[1], m_locoClips[newIdx], 1, true, (sim.loco != LocomotionState::JumpAir), false, toggles.masking);
-        m_meshFk.setAnimTime(oldTimeFk, 0);
+            const int newIdx = static_cast<int>(sim.loco);
+            const int oldIdx = static_cast<int>(m_currentLoco);
+            bindClipToLayer(m_meshFk, m_fkLayers[0], m_locoClips[oldIdx], 0, true, (m_currentLoco != LocomotionState::JumpAir), false, toggles.masking);
+            bindClipToLayer(m_meshFk, m_fkLayers[1], m_locoClips[newIdx], 1, true, (sim.loco != LocomotionState::JumpAir), false, toggles.masking);
+            m_meshFk.setAnimTime(t1Fk, 0);
+            m_meshFk.setAnimTime(t0Fk, 1);
+            m_fkLayers[0]->setSpeed(s1);
+            m_fkLayers[1]->setSpeed(s0);
 
-        bindClipToLayer(m_meshIk, m_ikLayers[0], m_locoClips[oldIdx], 0, true, true, false, toggles.masking);
-        bindClipToLayer(m_meshIk, m_ikLayers[1], m_locoClips[newIdx], 1, true, (sim.loco != LocomotionState::JumpAir), false, toggles.masking);
-        m_meshIk.setAnimTime(oldTimeIk, 0);
+            bindClipToLayer(m_meshIk, m_ikLayers[0], m_locoClips[oldIdx], 0, true, (m_currentLoco != LocomotionState::JumpAir), false, toggles.masking);
+            bindClipToLayer(m_meshIk, m_ikLayers[1], m_locoClips[newIdx], 1, true, (sim.loco != LocomotionState::JumpAir), false, toggles.masking);
+            m_meshIk.setAnimTime(t1Ik, 0);
+            m_meshIk.setAnimTime(t0Ik, 1);
+            m_ikLayers[0]->setSpeed(s1);
+            m_ikLayers[1]->setSpeed(s0);
 
-        m_prevLoco = m_currentLoco;
-        m_currentLoco = sim.loco;
-        m_crossfadeT = 0.0f;
-        m_prevFootL = 0.0f;
-        m_prevFootR = 0.0f;
+            m_prevLoco = m_currentLoco;
+            m_currentLoco = sim.loco;
+            m_crossfadeT = 1.0f - m_crossfadeT;
+        }
+        else
+        {
+            const bool keepCurrent = (m_crossfadeT >= 0.5f);
+            const LocomotionState outgoingState = keepCurrent ? m_currentLoco : m_prevLoco;
+            const int outLayer = keepCurrent ? 1 : 0;
+            const int oldIdx = static_cast<int>(outgoingState);
+            const int newIdx = static_cast<int>(sim.loco);
+
+            const unsigned int oldTimeFk = m_meshFk.getAnimTime(outLayer);
+            const unsigned int oldTimeIk = m_meshIk.getAnimTime(outLayer);
+            const float oldSpeed = m_fkLayers[outLayer]->getSpeed();
+
+            unsigned int startTime = 0;
+            if (isPhaseMatchedLoco(outgoingState) && isPhaseMatchedLoco(sim.loco))
+            {
+                const unsigned int oldDur = m_locoClips[oldIdx].anim.getDuration();
+                const unsigned int newDur = m_locoClips[newIdx].anim.getDuration();
+                if (oldDur > 0 && newDur > 0)
+                {
+                    const float phase = static_cast<float>(oldTimeFk % oldDur) / static_cast<float>(oldDur);
+                    startTime = static_cast<unsigned int>(phase * static_cast<float>(newDur));
+                }
+            }
+
+            bindClipToLayer(m_meshFk, m_fkLayers[0], m_locoClips[oldIdx], 0, true, (outgoingState != LocomotionState::JumpAir), false, toggles.masking);
+            bindClipToLayer(m_meshFk, m_fkLayers[1], m_locoClips[newIdx], 1, true, (sim.loco != LocomotionState::JumpAir), false, toggles.masking);
+            m_meshFk.setAnimTime(oldTimeFk, 0);
+            m_meshFk.setAnimTime(startTime, 1);
+            m_fkLayers[0]->setSpeed(oldSpeed);
+
+            bindClipToLayer(m_meshIk, m_ikLayers[0], m_locoClips[oldIdx], 0, true, (outgoingState != LocomotionState::JumpAir), false, toggles.masking);
+            bindClipToLayer(m_meshIk, m_ikLayers[1], m_locoClips[newIdx], 1, true, (sim.loco != LocomotionState::JumpAir), false, toggles.masking);
+            m_meshIk.setAnimTime(oldTimeIk, 0);
+            m_meshIk.setAnimTime(startTime, 1);
+            m_ikLayers[0]->setSpeed(oldSpeed);
+
+            m_prevLoco = outgoingState;
+            m_currentLoco = sim.loco;
+            m_crossfadeT = 0.0f;
+            m_prevFootL = 0.0f;
+            m_prevFootR = 0.0f;
+        }
     }
+
+    // Match playback speed to actual ground speed & reverse walk_fwd when walking backward (S)
+    float locoSpeed = 1.0f;
+    if (isPhaseMatchedLoco(m_currentLoco))
+    {
+        locoSpeed = (sim.moveSpeedNorm > 0.01f) ? std::clamp(sim.moveSpeedNorm, 0.55f, 1.35f) : 1.0f;
+        if (sim.movingBackward && (m_currentLoco == LocomotionState::WalkFwd || m_currentLoco == LocomotionState::CrouchWalk))
+            locoSpeed = -locoSpeed;
+    }
+    m_fkLayers[1]->setSpeed(locoSpeed);
+    m_ikLayers[1]->setSpeed(locoSpeed);
 
     m_crossfadeT = std::min(1.0f, m_crossfadeT + scaledDtSec / kCrossfadeSec);
-    const float wLoco1 = m_crossfadeT;
-    const float wLoco0 = 1.0f - m_crossfadeT;
+    const float wLoco1 = smoothstep01(m_crossfadeT);
+    const float wLoco0 = 1.0f - wLoco1;
 
-    // 3. Upper-body aim clip swap (hip vs ADS)
-    if (sim.ads != m_lastAds)
-    {
-        m_lastAds = sim.ads;
-        const RoxScene::SharedAnimation& aimClip = m_lastAds ? m_upperAdsAim : m_upperHipAim;
-        bindClipToLayer(m_meshFk, m_fkLayers[2], aimClip, 2, true, true, true, false);
-        bindClipToLayer(m_meshIk, m_ikLayers[2], aimClip, 2, true, true, true, false);
-    }
+    // 3. Smooth Hip <-> ADS upper-body blend (layers 2 & 3, never hard-swaps!)
+    const float targetAds = sim.ads ? 1.0f : 0.0f;
+    const float adsRate = 1.0f - std::exp(-12.0f * clampedDt);
+    m_adsBlend += (targetAds - m_adsBlend) * adsRate;
+    if (std::fabs(m_adsBlend - targetAds) < 0.002f)
+        m_adsBlend = targetAds;
 
-    // 4. Reload (layer 3)
+    // 4. Reload (layer 4)
     if (reloadTriggered && !m_reloading)
     {
         m_reloading = true;
         m_reloadElapsed = 0.0f;
         m_prevMagVal = 0.0f;
-        m_meshFk.setAnimTime(0, 3);
-        m_meshIk.setAnimTime(0, 3);
+        m_meshFk.setAnimTime(0, 4);
+        m_meshIk.setAnimTime(0, 4);
     }
 
     float wReload = 0.0f;
     if (m_reloading)
     {
         m_reloadElapsed += scaledDtSec;
-        if (m_reloadElapsed < 0.12f)
-            wReload = m_reloadElapsed / 0.12f;
-        else if (m_reloadElapsed > kReloadDurSec - 0.18f)
-            wReload = std::max(0.0f, (kReloadDurSec - m_reloadElapsed) / 0.18f);
+        if (m_reloadElapsed < 0.14f)
+            wReload = smoothstep01(m_reloadElapsed / 0.14f);
+        else if (m_reloadElapsed > kReloadDurSec - 0.20f)
+            wReload = smoothstep01(std::max(0.0f, (kReloadDurSec - m_reloadElapsed) / 0.20f));
         else
             wReload = 1.0f;
 
@@ -405,18 +511,15 @@ void CharacterAnimator::update(float dtSec,
         m_telemetry.magEventTriggered = false;
     }
 
-    // Keep upper lerp weights summing to 1.0 whenever masking is enabled
-    const float wAim = toggles.masking ? (1.0f - wReload) : 0.0f;
+    // Keep upper lerp weights summing to 1.0 whenever masking is enabled (wHip + wAds + wRel == 1.0)
     const float wRel = toggles.masking ? wReload : 0.0f;
+    const float upperAvail = toggles.masking ? (1.0f - wRel) : 0.0f;
+    const float wAds = upperAvail * m_adsBlend;
+    const float wHip = upperAvail * (1.0f - m_adsBlend);
 
-    // 5. Additive fire recoil (layer 4)
+    // 5. Additive fire recoil (layer 5)
     if (fireTriggered)
-    {
-        m_recoilActive = true;
-        m_recoilElapsed = 0.0f;
-        m_meshFk.setAnimTime(0, 4);
-        m_meshIk.setAnimTime(0, 4);
-    }
+        triggerRecoil();
 
     float wRecoil = 0.0f;
     if (m_recoilActive)
@@ -428,31 +531,45 @@ void CharacterAnimator::update(float dtSec,
             m_recoilActive = false;
     }
 
-    // 6. Procedural Bezier breathing (layer 5, additive)
-    const float wBreath = sim.ads ? 0.15f : 0.35f;
+    // 6. Procedural Bezier breathing (layer 6, additive)
+    const float wBreath = 0.35f + (0.15f - 0.35f) * m_adsBlend;
 
-    auto setWeights = [&](std::array<RoxScene::RoxAnimationProxy, 6>& L)
+    auto setWeights = [&](std::array<RoxScene::RoxAnimationProxy, 7>& L)
     {
         L[0]->setWeight(wLoco0);
         L[1]->setWeight(wLoco1);
-        L[2]->setWeight(wAim);
-        L[3]->setWeight(wRel);
-        L[4]->setWeight(wRecoil);
-        L[5]->setWeight(wBreath);
+        L[2]->setWeight(wHip);
+        L[3]->setWeight(wAds);
+        L[4]->setWeight(wRel);
+        L[5]->setWeight(wRecoil);
+        L[6]->setWeight(wBreath);
     };
     setWeights(m_fkLayers);
     setWeights(m_ikLayers);
 
-    // 7. Procedural aim pitch bone overrides (F4)
+    // 7. Character-space aim pitch overrides (F4) — avoids sideways roll on yawed spine/chest bones
+    const float p = (toggles.aimPitch && toggles.masking) ? sim.aimPitch : 0.0f;
+    RoxMath::Quaternion dSpine, dChest, dHead;
+    if (std::fabs(p) > 1.0e-4f && m_spineIdx >= 0 && m_chestIdx >= 0 && m_headIdx >= 0)
+    {
+        const RoxMath::Quaternion rSpine = RoxMath::Quaternion(RoxMath::AngleRad(-m_prevAppliedPitch * 0.30f), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f)) * m_meshFk.getBoneRot(m_spineIdx, true);
+        const RoxMath::Quaternion rChest = RoxMath::Quaternion(RoxMath::AngleRad(-m_prevAppliedPitch * 0.75f), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f)) * m_meshFk.getBoneRot(m_chestIdx, true);
+        const RoxMath::Quaternion rHead  = RoxMath::Quaternion(RoxMath::AngleRad(-m_prevAppliedPitch * 1.00f), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f)) * m_meshFk.getBoneRot(m_headIdx, true);
+
+        dSpine = conjugatePitchToBoneLocal(rSpine, p * 0.30f);
+        dChest = conjugatePitchToBoneLocal(rChest, p * 0.45f);
+        dHead  = conjugatePitchToBoneLocal(rHead,  p * 0.25f);
+    }
+
     auto applyPitch = [&](RoxScene::RoxMesh& m)
     {
-        const float p = (toggles.aimPitch && toggles.masking) ? sim.aimPitch : 0.0f;
-        if (m_spineIdx >= 0) m.setBoneRot(m_spineIdx, RoxMath::Quaternion(RoxMath::AngleRad(p * 0.30f), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f)), true);
-        if (m_chestIdx >= 0) m.setBoneRot(m_chestIdx, RoxMath::Quaternion(RoxMath::AngleRad(p * 0.45f), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f)), true);
-        if (m_headIdx  >= 0) m.setBoneRot(m_headIdx,  RoxMath::Quaternion(RoxMath::AngleRad(p * 0.25f), RoxMath::AngleRad(0.0f), RoxMath::AngleRad(0.0f)), true);
+        if (m_spineIdx >= 0) m.setBoneRot(m_spineIdx, dSpine, true);
+        if (m_chestIdx >= 0) m.setBoneRot(m_chestIdx, dChest, true);
+        if (m_headIdx  >= 0) m.setBoneRot(m_headIdx,  dHead,  true);
     };
     applyPitch(m_meshFk);
     applyPitch(m_meshIk);
+    m_prevAppliedPitch = p;
 
     // 8. Evaluate FK mesh first
     m_meshFk.update(scaledDtMs);
@@ -461,12 +578,12 @@ void CharacterAnimator::update(float dtSec,
     const RoxMath::Vector3 fkHandLModel = m_meshFk.getBonePos(m_handLIdx, true);
     const RoxMath::Vector3 foregripModel = sockModelPos + sockModelRot.rotate(foregripLocalOffset);
 
-    // 9. Left-hand CCD IK blend (F5) — release left hand during middle of reload
+    // 9. Left-hand CCD IK blend (F5) — release left hand smoothly during middle of reload
     float targetIk = (toggles.ikEnabled && toggles.masking) ? 1.0f : 0.0f;
     if (m_reloading && m_reloadElapsed > 0.08f && m_reloadElapsed < kReloadDurSec - 0.16f)
         targetIk = 0.0f;
 
-    const float blendRate = 1.0f - std::exp(-16.0f * std::max(dtSec, 0.0f));
+    const float blendRate = 1.0f - std::exp(-12.0f * clampedDt);
     m_ikBlend += (targetIk - m_ikBlend) * blendRate;
     if (std::fabs(m_ikBlend - targetIk) < 0.002f)
         m_ikBlend = targetIk;
@@ -500,10 +617,11 @@ void CharacterAnimator::update(float dtSec,
     m_telemetry.loco = m_currentLoco;
     m_telemetry.layerWeights[0] = wLoco0;
     m_telemetry.layerWeights[1] = wLoco1;
-    m_telemetry.layerWeights[2] = wAim;
-    m_telemetry.layerWeights[3] = wRel;
-    m_telemetry.layerWeights[4] = wRecoil;
-    m_telemetry.layerWeights[5] = wBreath;
+    m_telemetry.layerWeights[2] = wHip;
+    m_telemetry.layerWeights[3] = wAds;
+    m_telemetry.layerWeights[4] = wRel;
+    m_telemetry.layerWeights[5] = wRecoil;
+    m_telemetry.layerWeights[6] = wBreath;
     m_telemetry.masking = toggles.masking;
     m_telemetry.aimPitch = toggles.aimPitch;
     m_telemetry.ikEnabled = toggles.ikEnabled;

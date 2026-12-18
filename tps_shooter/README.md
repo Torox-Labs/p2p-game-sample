@@ -54,14 +54,16 @@ xvfb-run -a -s "-screen 0 1280x720x24" ./p2p-game-sample/tps_shooter/build/tps_s
 ## Rox Engine Animation Features Showcased
 
 - **22-bone skinned rig (`soldier.rms`, `target_dummy.rms`)**: GPU quaternion skinning in `resources/skinned.rsh` with dual-bone smooth joint weights.
-- **6-layer blend stack (`CharacterAnimator`)**:
-  - `L0` / `L1`: Locomotion crossfade (`lerp=true`, weights summing to `1.0`).
-  - `L2`: Masked upper-body aim (`upper_hip_aim.ran` / `upper_ads_aim.ran`).
-  - `L3`: Masked upper-body reload (`upper_reload.ran`) driving ammo refill via `mag_event` float curve.
-  - `L4`: Additive recoil (`upper_fire_recoil.ran`, `lerp=false`).
-  - `L5`: Procedural `RoxBezier` breathing clip (`lerp=false`).
+- **7-layer blend stack (`CharacterAnimator`)**:
+  - `L0` / `L1`: Phase-matched locomotion crossfade with smoothstep easing, mid-fade reversal, ground-speed scaling, and reverse walk on `S` (`lerp=true`, weights summing to `1.0`).
+  - `L2`: Masked upper-body hip aim (`upper_hip_aim.ran`).
+  - `L3`: Masked upper-body ADS aim (`upper_ads_aim.ran`, smoothly crossfades with `L2`).
+  - `L4`: Masked upper-body reload (`upper_reload.ran`) driving ammo refill via `mag_event` float curve.
+  - `L5`: Additive recoil (`upper_fire_recoil.ran`, `lerp=false`).
+  - `L6`: Procedural `RoxBezier` breathing clip (`lerp=false`).
 - **Bone masking (`F3`)**: Separates lower-body locomotion (8 bones) from upper-body combat (13 bones).
-- **Procedural overrides (`F4`)**: Additive pitch distributed across `spine` (30%), `chest` (45%), and `head` (25%).
+- **Procedural overrides (`F4`)**: Character-space conjugated aim pitch distributed across `spine` (30%), `chest` (45%), and `head` (25%) with zero sideways roll.
+- **Smooth controls & feel**: High-resolution `steady_clock` frame delta, fractional-ms animation accumulator, relative mouse-delta tracking with warp-echo handling (and Win32 cursor clip/hide when locked), coyote time, jump buffering, wall-sliding collision, smooth crouch pivot, and fast-in/gentle-out spring-arm camera.
 - **Shoulder bounds**: `RoxSkeleton::addBound` follows `upper_arm_l/r` on `shoulder_l/r`.
 - **2-bone CCD IK (`F5`)**: `RoxSkeleton::addIk` + `addIkLink` (child-to-parent: `forearm_l`, `upper_arm_l`) snaps `hand_l` to the active weapon's foregrip.
 - **Dynamic bone AABBs**: `SharedMesh::aabb_bone_extends` tracks animated bounds cleanly.

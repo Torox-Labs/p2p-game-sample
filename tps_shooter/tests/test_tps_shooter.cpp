@@ -252,7 +252,7 @@ void testAdditiveFireRecoil()
     // Advance past 220ms so recoil settles back
     for (int i = 0; i < 12; ++i)
         anim.update(0.02f, sim, toggles, foregrip, false, false, magFired);
-    EXPECT(anim.getTelemetry().layerWeights[4] == 0.0f);
+    EXPECT(anim.getTelemetry().layerWeights[5] == 0.0f);
     EXPECT(checkSkeletonFinite(anim.getFkMesh()));
 
     anim.release();
@@ -428,9 +428,10 @@ void testCameraSpringArmAndAds()
     const float freeDist = cam.getEffectiveDist();
     EXPECT(freeDist > 3.0f);
 
-    // Wall directly behind player at z=1.2..1.6
+    // Wall directly behind player at z=1.2..1.6 (allow smooth pull-in over 0.25s)
     obs.push_back({ RoxMath::Aabb(RoxMath::Vector3(-3.0f, 0.0f, 1.2f), RoxMath::Vector3(3.0f, 3.0f, 1.6f)), true, true });
-    cam.update(0.1f, RoxMath::Vector3(0.0f, 0.0f, 0.0f), false, false, obs, 0.0f, 0.0f, 0);
+    for (int i = 0; i < 12; ++i)
+        cam.update(0.02f, RoxMath::Vector3(0.0f, 0.0f, 0.0f), false, false, obs, 0.0f, 0.0f, 0);
     EXPECT_MSG(cam.getEffectiveDist() < 1.2f, "clampedDist=" + std::to_string(cam.getEffectiveDist()));
 
     // ADS narrows FOV toward 42 deg
@@ -510,6 +511,97 @@ void testWeaponCombatAndReload()
     arena.release();
 }
 
+// 12. InputState relative mouse-lock delta, 1px sensitivity, warp echo & ignored-warp safety
+void testInputStateMouseLockNoSpin()
+{
+    tps::InputState input;
+    int warpCalls = 0;
+    auto warpFn = [&](int, int) { ++warpCalls; };
+
+    input.setMouseLocked(true);
+    input.primeCenterWarp(640, 360, warpFn);
+    EXPECT(warpCalls == 1);
+
+    // Warp echo at center is swallowed with zero delta
+    input.onMouseMove(640, 360, 1280, 720, warpFn);
+    float dx = 0.0f, dy = 0.0f;
+    input.consumeLookDelta(dx, dy);
+    EXPECT(dx == 0.0f && dy == 0.0f);
+
+    // Fine 1px aim motion is preserved (no deadzone eating slow aiming)
+    input.onMouseMove(641, 359, 1280, 720, warpFn);
+    input.consumeLookDelta(dx, dy);
+    EXPECT_MSG(std::fabs(dx - 1.0f) < 1e-4f && std::fabs(dy + 1.0f) < 1e-4f,
+               "dx=" + std::to_string(dx) + " dy=" + std::to_string(dy));
+
+    // Queued fast motion before warp arrives is NOT double-counted
+    input.onMouseMove(661, 359, 1280, 720, warpFn); // +20, triggers warp
+    input.onMouseMove(671, 359, 1280, 720, warpFn); // +10 queued pre-warp
+    input.onMouseMove(640, 360, 1280, 720, warpFn); // warp echo swallowed
+    input.consumeLookDelta(dx, dy);
+    EXPECT_MSG(std::fabs(dx - 30.0f) < 1e-4f, "totalDx=" + std::to_string(dx));
+
+    // Ignored warp (e.g. Wayland/RDP/Windows fallback) must NEVER runaway-spin
+    tps::InputState noWarp;
+    noWarp.setMouseLocked(true);
+    noWarp.onMouseMove(740, 360, 1280, 720, nullptr); // anchors at 740
+    noWarp.onMouseMove(750, 360, 1280, 720, nullptr); // +10 relative
+    noWarp.onMouseMove(755, 360, 1280, 720, nullptr); // +5 relative
+    noWarp.consumeLookDelta(dx, dy);
+    EXPECT_MSG(std::fabs(dx - 15.0f) < 1e-4f, "noWarpDx=" + std::to_string(dx));
+}
+
+// 13. Smooth Hip/ADS blend, reverse walk, smooth crouch, and roll-free character-space aim pitch
+void testSmoothTransitionsAndBackwardWalk()
+{
+    tps::CharacterAnimator anim;
+    EXPECT(anim.init());
+
+    tps::PlayerController pc;
+    pc.reset(RoxMath::Vector3(0.0f, 0.0f, 0.0f));
+    tps::MoveInput mv;
+    mv.forward = -1.0f; // Walk backward (S)
+    mv.crouchToggle = true;
+    pc.update(0.05f, mv, 0.0f, 0.0f, false, false, tps::WeaponSlot::Rifle, 30, 30, 0, {});
+    EXPECT_MSG(pc.getState().crouchBlend > 0.1f && pc.getState().crouchBlend < 0.9f,
+               "crouchBlend=" + std::to_string(pc.getState().crouchBlend));
+
+    mv.crouchToggle = false;
+    mv.crouchToggle = true; // untoggle back to stand
+    pc.update(0.05f, mv, 0.0f, 0.0f, false, false, tps::WeaponSlot::Rifle, 30, 30, 0, {});
+    mv.crouchToggle = false;
+    for (int i = 0; i < 15; ++i)
+        pc.update(0.03f, mv, 0.0f, 0.0f, false, false, tps::WeaponSlot::Rifle, 30, 30, 0, {});
+    EXPECT_MSG(pc.getState().movingBackward, "S key should set movingBackward");
+
+    // Smooth Hip -> ADS blend keeps L2 + L3 == 1.0 mid-transition
+    tps::CharacterSimState sim = pc.getState();
+    sim.ads = true;
+    tps::ToggleFlags toggles;
+    toggles.ikEnabled = false;
+    const RoxMath::Vector3 foregrip(0.0f, -0.01f, -0.30f);
+    bool magFired = false;
+    anim.update(0.06f, sim, toggles, foregrip, false, false, magFired);
+    const auto& tel = anim.getTelemetry();
+    EXPECT_MSG(tel.layerWeights[2] > 0.1f && tel.layerWeights[3] > 0.1f,
+               "hip=" + std::to_string(tel.layerWeights[2]) + " ads=" + std::to_string(tel.layerWeights[3]));
+    EXPECT(std::fabs((tel.layerWeights[2] + tel.layerWeights[3]) - 1.0f) < 1e-3f);
+
+    // Character-space aim pitch (F4): pitching UP +0.60 rad stays purely in sagittal plane (minimal roll)
+    sim.loco = tps::LocomotionState::Idle;
+    sim.ads = false;
+    sim.aimPitch = 0.60f;
+    toggles.aimPitch = true;
+    for (int i = 0; i < 10; ++i)
+        anim.update(0.02f, sim, toggles, foregrip, false, false, magFired);
+    const int headIdx = anim.getFkMesh().getBoneIdx("head");
+    const RoxMath::Vector3 headFwd = anim.getFkMesh().getBoneRot(headIdx, true).rotate(RoxMath::Vector3::forward());
+    EXPECT_MSG(headFwd.y > 0.45f && std::fabs(headFwd.x) < 0.08f,
+               "headFwd=(" + std::to_string(headFwd.x) + "," + std::to_string(headFwd.y) + "," + std::to_string(headFwd.z) + ")");
+
+    anim.release();
+}
+
 } // namespace
 
 int main()
@@ -520,17 +612,19 @@ int main()
     RoxResources::setResourcesPath(TPS_RESOURCES_DIR);
     tps::registerTpsMeshLoader();
 
-    runTest("1. AssetLoadingAndRigInvariants",     testAssetLoading);
-    runTest("2. LocomotionCrossfadeAndCurves",     testLocomotionCrossfadeAndCurves);
-    runTest("3. BoneMaskIsolation",                testBoneMaskIsolation);
-    runTest("4. AdditiveFireRecoil",               testAdditiveFireRecoil);
-    runTest("5. BezierBreathing",                  testBezierBreathing);
-    runTest("6. LeftHandCcdIk",                    testLeftHandCcdIk);
-    runTest("7. AimPitchOverride",                 testAimPitchOverride);
-    runTest("8. DynamicAabbExtends",               testDynamicAabbExtends);
-    runTest("9. PlayerMovementAndCollision",       testPlayerMovementAndCollision);
-    runTest("10. CameraSpringArmAndAds",           testCameraSpringArmAndAds);
-    runTest("11. WeaponCombatAndReload",           testWeaponCombatAndReload);
+    runTest("1. AssetLoadingAndRigInvariants",        testAssetLoading);
+    runTest("2. LocomotionCrossfadeAndCurves",        testLocomotionCrossfadeAndCurves);
+    runTest("3. BoneMaskIsolation",                   testBoneMaskIsolation);
+    runTest("4. AdditiveFireRecoil",                  testAdditiveFireRecoil);
+    runTest("5. BezierBreathing",                     testBezierBreathing);
+    runTest("6. LeftHandCcdIk",                       testLeftHandCcdIk);
+    runTest("7. AimPitchOverride",                    testAimPitchOverride);
+    runTest("8. DynamicAabbExtends",                  testDynamicAabbExtends);
+    runTest("9. PlayerMovementAndCollision",          testPlayerMovementAndCollision);
+    runTest("10. CameraSpringArmAndAds",              testCameraSpringArmAndAds);
+    runTest("11. WeaponCombatAndReload",              testWeaponCombatAndReload);
+    runTest("12. InputStateMouseLockNoSpin",          testInputStateMouseLockNoSpin);
+    runTest("13. SmoothTransitionsAndBackwardWalk",   testSmoothTransitionsAndBackwardWalk);
 
     std::cout << "\nSummary: " << g_passed << " passed, " << g_failed << " assertions failed." << std::endl;
     return (g_failed == 0) ? 0 : 1;

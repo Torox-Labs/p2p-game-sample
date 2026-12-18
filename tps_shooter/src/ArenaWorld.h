@@ -73,6 +73,7 @@ private:
     RoxScene::SharedAnimation m_dummyHitShared;
     RoxScene::SharedAnimation m_dummyDownShared;
 
+    double m_animMsRemainder = 0.0;
     int m_totalHits = 0;
     int m_totalHeadshots = 0;
     int m_totalKills = 0;
