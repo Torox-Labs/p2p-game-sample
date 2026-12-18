@@ -6,6 +6,13 @@
 namespace tps
 {
 
+namespace
+{
+constexpr int kMaxRelativeStep = 160;
+constexpr int kSpikeThreshold = 400;
+constexpr int kMaxEventsWithoutWarpEcho = 24;
+} // namespace
+
 int InputState::buttonIndex(RoxInput::MOUSE_BOTTON button)
 {
     switch (button)
@@ -38,53 +45,114 @@ void InputState::onMouseButton(RoxInput::MOUSE_BOTTON button, bool pressed)
     m_mouseHeld[idx] = pressed;
 }
 
+void InputState::primeCenterWarp(int cx, int cy, const std::function<void(int, int)>& warpFn)
+{
+    m_lastMouseX = cx;
+    m_lastMouseY = cy;
+    m_hasLastMouse = true;
+    m_warpDisabled = false;
+    m_eventsSinceWarp = 0;
+
+    if (warpFn)
+    {
+        m_expectingWarp = true;
+        m_warpTargetX = cx;
+        m_warpTargetY = cy;
+        warpFn(cx, cy);
+    }
+    else
+    {
+        m_expectingWarp = false;
+    }
+}
+
 void InputState::onMouseMove(int x, int y, unsigned int vpW, unsigned int vpH,
                              const std::function<void(int, int)>& warpFn)
 {
-    if (m_mouseLocked && vpW > 0 && vpH > 0)
+    // If a synthetic warp echo arrived near the target, absorb it and re-anchor without adding delta
+    if (m_expectingWarp)
     {
-        const int cx = static_cast<int>(vpW / 2);
-        const int cy = static_cast<int>(vpH / 2);
-        const int dx = x - cx;
-        const int dy = y - cy;
-
-        // Ignore synthetic center warp callback
-        if (std::abs(dx) <= 1 && std::abs(dy) <= 1)
+        if (std::abs(x - m_warpTargetX) <= 2 && std::abs(y - m_warpTargetY) <= 2)
+        {
+            m_expectingWarp = false;
+            m_eventsSinceWarp = 0;
+            m_lastMouseX = x;
+            m_lastMouseY = y;
+            m_hasLastMouse = true;
             return;
+        }
 
-        m_lookDx += static_cast<float>(std::clamp(dx, -120, 120));
-        m_lookDy += static_cast<float>(std::clamp(dy, -120, 120));
-        m_lastMouseX = cx;
-        m_lastMouseY = cy;
-        m_hasLastMouse = true;
-
-#ifdef __linux__
-        if (warpFn)
-            warpFn(cx, cy);
-#else
-        (void)warpFn;
-#endif
-        return;
+        // If compositor ignores warps (e.g., XWayland/RDP), stop spamming warp after a while
+        if (++m_eventsSinceWarp > kMaxEventsWithoutWarpEcho)
+        {
+            m_expectingWarp = false;
+            m_warpDisabled = true;
+        }
     }
 
+    // First sample after lock/unlock/focus just anchors the reference position (zero jump)
     if (!m_hasLastMouse)
     {
         m_lastMouseX = x;
         m_lastMouseY = y;
         m_hasLastMouse = true;
+
+        if (m_mouseLocked && !m_warpDisabled && warpFn && vpW > 0 && vpH > 0)
+        {
+            const int cx = static_cast<int>(vpW / 2);
+            const int cy = static_cast<int>(vpH / 2);
+            if (std::abs(x - cx) > 2 || std::abs(y - cy) > 2)
+            {
+                m_expectingWarp = true;
+                m_warpTargetX = cx;
+                m_warpTargetY = cy;
+                m_eventsSinceWarp = 0;
+                warpFn(cx, cy);
+            }
+        }
         return;
     }
 
+    // Always compute pure relative delta (never x - center) so queued events or ignored warps never spin
     const int dx = x - m_lastMouseX;
     const int dy = y - m_lastMouseY;
     m_lastMouseX = x;
     m_lastMouseY = y;
 
-    // Unlocked fallback: drag with RMB or MMB to look around
-    if (m_mouseHeld[1] || m_mouseHeld[2])
+    const bool isSpike = (std::abs(dx) > kSpikeThreshold || std::abs(dy) > kSpikeThreshold);
+
+    if (m_mouseLocked)
     {
-        m_lookDx += static_cast<float>(std::clamp(dx, -120, 120));
-        m_lookDy += static_cast<float>(std::clamp(dy, -120, 120));
+        if (!isSpike)
+        {
+            m_lookDx += static_cast<float>(std::clamp(dx, -kMaxRelativeStep, kMaxRelativeStep));
+            m_lookDy += static_cast<float>(std::clamp(dy, -kMaxRelativeStep, kMaxRelativeStep));
+        }
+
+        if (!m_warpDisabled && warpFn && vpW > 0 && vpH > 0)
+        {
+            const int cx = static_cast<int>(vpW / 2);
+            const int cy = static_cast<int>(vpH / 2);
+            if (std::abs(x - cx) > 2 || std::abs(y - cy) > 2)
+            {
+                if (!m_expectingWarp)
+                {
+                    m_expectingWarp = true;
+                    m_warpTargetX = cx;
+                    m_warpTargetY = cy;
+                    m_eventsSinceWarp = 0;
+                    warpFn(cx, cy);
+                }
+            }
+        }
+        return;
+    }
+
+    // Unlocked fallback: drag with RMB or MMB to look around
+    if (!isSpike && (m_mouseHeld[1] || m_mouseHeld[2]))
+    {
+        m_lookDx += static_cast<float>(std::clamp(dx, -kMaxRelativeStep, kMaxRelativeStep));
+        m_lookDy += static_cast<float>(std::clamp(dy, -kMaxRelativeStep, kMaxRelativeStep));
     }
 }
 
@@ -98,6 +166,9 @@ void InputState::setMouseLocked(bool locked)
 {
     m_mouseLocked = locked;
     m_hasLastMouse = false;
+    m_expectingWarp = false;
+    m_eventsSinceWarp = 0;
+    m_warpDisabled = false;
 }
 
 bool InputState::isKeyHeld(unsigned int key) const
@@ -156,6 +227,9 @@ void InputState::clearAll()
     m_lookDy = 0.0f;
     m_scrollDelta = 0;
     m_hasLastMouse = false;
+    m_expectingWarp = false;
+    m_eventsSinceWarp = 0;
+    m_warpDisabled = false;
 }
 
 } // namespace tps

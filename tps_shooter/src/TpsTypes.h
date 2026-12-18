@@ -62,6 +62,9 @@ struct CharacterSimState
     bool crouching = false;
     bool reloading = false;
     bool grounded = true;
+    float crouchBlend = 0.0f;
+    bool movingBackward = false;
+    float moveSpeedNorm = 0.0f;
     WeaponSlot weaponSlot = WeaponSlot::Rifle;
     int ammo = 30;
     int maxAmmo = 30;
@@ -126,7 +129,7 @@ struct DebugRayInfo
 struct AnimatorTelemetry
 {
     LocomotionState loco = LocomotionState::Idle;
-    float layerWeights[6] = { 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.35f };
+    float layerWeights[7] = { 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.35f };
     bool masking = true;
     bool aimPitch = true;
     bool ikEnabled = true;

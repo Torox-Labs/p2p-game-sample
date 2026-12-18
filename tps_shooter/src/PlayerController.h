@@ -42,6 +42,8 @@ public:
 private:
     CharacterSimState m_state;
     bool m_crouchToggled = false;
+    float m_coyoteTimer = 0.0f;
+    float m_jumpBufferTimer = 0.0f;
 };
 
 } // namespace tps

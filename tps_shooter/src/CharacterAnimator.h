@@ -23,6 +23,7 @@ public:
     void release();
 
     void setTransform(const RoxMath::Vector3& pos, float bodyYawRad);
+    void triggerRecoil();
 
     void update(float dtSec,
                 const CharacterSimState& sim,
@@ -76,9 +77,10 @@ private:
     RoxScene::SharedAnimation m_upperRecoil;
     RoxScene::SharedAnimation m_breathClip;
 
-    // Persistent proxies for layers 0..5 on FK and IK meshes
-    std::array<RoxScene::RoxAnimationProxy, 6> m_fkLayers;
-    std::array<RoxScene::RoxAnimationProxy, 6> m_ikLayers;
+    // Persistent proxies for layers 0..6 on FK and IK meshes:
+    // 0=LocoOut, 1=LocoActive, 2=HipAim, 3=AdsAim, 4=Reload, 5=AdditiveRecoil, 6=BezierBreath
+    std::array<RoxScene::RoxAnimationProxy, 7> m_fkLayers;
+    std::array<RoxScene::RoxAnimationProxy, 7> m_ikLayers;
 
     // Cached bone indices
     int m_spineIdx = -1;
@@ -97,8 +99,9 @@ private:
     LocomotionState m_currentLoco = LocomotionState::Idle;
     LocomotionState m_prevLoco = LocomotionState::Idle;
     float m_crossfadeT = 1.0f;
+    float m_adsBlend = 0.0f;
+    float m_prevAppliedPitch = 0.0f;
     bool m_lastMasking = true;
-    bool m_lastAds = false;
     bool m_reloading = false;
     float m_reloadElapsed = 0.0f;
     bool m_recoilActive = false;
@@ -106,6 +109,7 @@ private:
     float m_ikBlend = 0.0f;
     float m_timeScale = 1.0f;
     int m_speedIdx = 3; // 1.0x
+    double m_animMsRemainder = 0.0;
 
     float m_prevFootL = 0.0f;
     float m_prevFootR = 0.0f;

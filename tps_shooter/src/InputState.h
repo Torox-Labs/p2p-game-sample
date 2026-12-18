@@ -18,6 +18,7 @@ public:
     void onMouseScroll(int dx, int dy);
 
     void setMouseLocked(bool locked);
+    void primeCenterWarp(int cx, int cy, const std::function<void(int, int)>& warpFn);
     bool isMouseLocked() const { return m_mouseLocked; }
     void toggleMouseLocked() { setMouseLocked(!m_mouseLocked); }
 
@@ -48,6 +49,12 @@ private:
     bool m_hasLastMouse = false;
     int m_lastMouseX = 0;
     int m_lastMouseY = 0;
+
+    bool m_expectingWarp = false;
+    int m_warpTargetX = 0;
+    int m_warpTargetY = 0;
+    int m_eventsSinceWarp = 0;
+    bool m_warpDisabled = false;
 };
 
 } // namespace tps
