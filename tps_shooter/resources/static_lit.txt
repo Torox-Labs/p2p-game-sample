@@ -1,0 +1,4 @@
+@pass "default"
+shader="static_lit.rsh"
+zwrite=true
+depth_test=true
