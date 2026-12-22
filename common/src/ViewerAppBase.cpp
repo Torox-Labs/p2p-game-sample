@@ -13,12 +13,26 @@
 #include <RoxSystem/RoxSystem.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 
 namespace RoxViewer
 {
+
+namespace
+{
+    namespace fs = std::filesystem;
+
+    std::string toLowerAscii(std::string s)
+    {
+        std::transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        return s;
+    }
+} // namespace
 
 ViewerLaunchConfig ViewerLaunchConfig::parseArgs(int argc, char** argv)
 {
@@ -60,6 +74,8 @@ ViewerAppBase::ViewerAppBase(const ViewerLaunchConfig& config, const char* defau
     : m_config(config),
       m_base_title(default_title ? default_title : "Rox Viewer"),
       m_short_name(short_name ? short_name : m_base_title),
+      m_toast_is_error(false),
+      m_toast_timer_sec(0.0f),
       m_window_w(config.width),
       m_window_h(config.height),
       m_show_help_popup(false),
@@ -116,6 +132,129 @@ void ViewerAppBase::flushDeferredActions()
 void ViewerAppBase::rescanResources()
 {
     m_resource_tree.scan(m_resources_path);
+
+    const std::vector<ImportedFileEntry> imported = m_resource_provider.getImportedEntries();
+    std::vector<FileEntry> tree_entries;
+    tree_entries.reserve(imported.size());
+    for (const ImportedFileEntry& imp : imported)
+    {
+        FileEntry fe;
+        fe.name = imp.name;
+        fe.relative_path = imp.virtual_path;
+        fe.extension_lower = imp.extension_lower;
+        fe.byte_size = imp.byte_size;
+        fe.kind = imp.kind;
+        fe.is_imported = true;
+        fe.auto_imported = imp.auto_imported;
+        tree_entries.push_back(std::move(fe));
+    }
+    m_resource_tree.setImportedFiles(tree_entries);
+    onViewerResourcesRescanned();
+}
+
+void ViewerAppBase::showStatusToast(const std::string& msg, bool is_error, float duration_sec)
+{
+    m_toast_message = msg;
+    m_toast_is_error = is_error;
+    m_toast_timer_sec = duration_sec;
+}
+
+bool ViewerAppBase::isExternalDiskFile(const std::string& path) const
+{
+    if (path.empty())
+        return false;
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec))
+        return false;
+    return !m_resource_provider.hasInBaseFolder(path);
+}
+
+void ViewerAppBase::triggerImportDialog(ImportFilterMode filter, bool add_mode, bool force_in_app_browser)
+{
+    const std::string start_dir = !m_last_import_dir.empty() ? m_last_import_dir : m_resources_path;
+    if (!force_in_app_browser && m_config.smoke_test_frames == 0)
+    {
+        std::vector<std::string> paths;
+        const NativeDialogStatus st = openNativeFileDialog(filter, start_dir, paths);
+        if (st == NativeDialogStatus::Selected && !paths.empty())
+        {
+            importSelectedPaths(paths, add_mode);
+            return;
+        }
+        if (st == NativeDialogStatus::Cancelled)
+            return;
+    }
+
+    m_file_dialog.open(filter, start_dir, add_mode, supportsAddToStageImport());
+}
+
+void ViewerAppBase::importSelectedPaths(const std::vector<std::string>& paths, bool add_mode)
+{
+    if (paths.empty())
+        return;
+
+    std::vector<std::string> rms_paths;
+    std::vector<std::string> rsh_paths;
+    std::vector<std::string> ran_paths;
+    std::vector<std::string> other_paths;
+
+    for (const std::string& p : paths)
+    {
+        const std::string ext = toLowerAscii(fs::u8path(p).extension().generic_u8string());
+        if (ext == ".rms")
+            rms_paths.push_back(p);
+        else if (ext == ".rsh")
+            rsh_paths.push_back(p);
+        else if (ext == ".ran")
+            ran_paths.push_back(p);
+        else
+            other_paths.push_back(p);
+    }
+
+    for (size_t i = 0; i < rms_paths.size(); ++i)
+        importExternalPath(rms_paths[i], supportsAddToStageImport() ? (add_mode || i > 0) : false);
+    for (const std::string& p : ran_paths)
+        importExternalPath(p, false);
+    for (const std::string& p : rsh_paths)
+        importExternalPath(p, false);
+    for (const std::string& p : other_paths)
+        importExternalPath(p, add_mode);
+}
+
+bool ViewerAppBase::importExternalPath(const std::string& path, bool add_mode)
+{
+    const ImportResult res = AssetImporter::importFile(m_resource_provider, path);
+    if (!res.ok)
+    {
+        const std::string err = res.error.empty() ? ("Failed to import: " + path) : res.error;
+        RoxLogger::log() << "[Import] ERROR: " << err << "\n";
+        showStatusToast(err, true, 6.0f);
+        return false;
+    }
+
+    const fs::path parent = fs::u8path(res.primary_abs_path).parent_path();
+    if (!parent.empty())
+        m_last_import_dir = parent.generic_u8string();
+
+    AssetImporter::reloadCachedResources(res);
+    rescanResources();
+
+    const std::string summary = AssetImporter::formatImportSummary(res);
+    RoxLogger::log() << "[Import] " << summary << "\n";
+    showStatusToast(summary, false, 5.5f);
+
+    onViewerAssetsImported(res, add_mode);
+    return true;
+}
+
+void ViewerAppBase::clearImportedAssets()
+{
+    m_resource_provider.clearImported();
+    rescanResources();
+    onViewerImportedCleared();
+    RoxLogger::log() << "[Import] Cleared all in-session imported files.\n";
+    showStatusToast("Cleared all imported files", false, 3.5f);
 }
 
 void ViewerAppBase::arrangeWindows()
@@ -160,7 +299,9 @@ void ViewerAppBase::onInit()
     if (!m_resources_path.empty() && m_resources_path.back() != '/' && m_resources_path.back() != '\\')
         m_resources_path.push_back('/');
 
-    RoxResources::setResourcesPath(m_resources_path.c_str());
+    m_last_import_dir = m_resources_path;
+    m_resource_provider.setBaseFolder(m_resources_path);
+    RoxResources::setResourcesProvider(&m_resource_provider);
     rescanResources();
 
     RoxLogger::log() << "[Viewer] Resources path: " << m_resources_path
@@ -209,6 +350,16 @@ void ViewerAppBase::onFrame(unsigned int dt)
     flushDeferredActions();
 
     const unsigned int clamped_dt = (dt > 100u) ? 100u : dt;
+    if (m_toast_timer_sec > 0.0f)
+    {
+        m_toast_timer_sec -= static_cast<float>(clamped_dt) * 0.001f;
+        if (m_toast_timer_sec <= 0.0f)
+        {
+            m_toast_timer_sec = 0.0f;
+            m_toast_message.clear();
+        }
+    }
+
     if (m_turntable_spin)
     {
         m_turntable_angle_deg += (static_cast<float>(clamped_dt) * 0.001f) * m_turntable_speed_deg;
@@ -284,6 +435,20 @@ void ViewerAppBase::drawMainMenuBar()
 
     if (ImGui::BeginMenu("File"))
     {
+        if (ImGui::MenuItem("Import Asset (.rms / .rsh / .ran)...", "Ctrl+O"))
+            triggerImportDialog(ImportFilterMode::AllRox);
+        if (ImGui::MenuItem("Import Mesh (.rms)..."))
+            triggerImportDialog(ImportFilterMode::RmsOnly);
+        if (ImGui::MenuItem("Import Shader (.rsh)..."))
+            triggerImportDialog(ImportFilterMode::RshOnly);
+        if (ImGui::MenuItem("Import Animation (.ran)..."))
+            triggerImportDialog(ImportFilterMode::RanOnly);
+        if (ImGui::MenuItem("Browse Files (In-App)..."))
+            triggerImportDialog(ImportFilterMode::AllRox, false, true);
+        const bool has_imported = !m_resource_provider.getImportedEntries().empty();
+        if (ImGui::MenuItem("Clear Imported Files", nullptr, false, has_imported))
+            clearImportedAssets();
+        ImGui::Separator();
         onViewerDrawFileMenuItems();
         if (ImGui::MenuItem("Rescan Resources"))
             rescanResources();
@@ -444,12 +609,17 @@ void ViewerAppBase::drawCanvasHudOverlay()
         ImGui::SameLine();
         if (ImGui::SmallButton("Reset Cam"))
             m_camera.reset();
+        ImGui::SameLine();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Import"))
+            triggerImportDialog(ImportFilterMode::AllRox);
 
         onViewerDrawViewportToolbarExtras();
     }
     ImGui::End();
 
-    // Optional bottom-edge HUD bar (used by ran_turntable for timeline scrubber)
+    // Optional bottom-edge HUD bar (used by ran_turntable and animated rms_turntable)
     const float bottom_h = onViewerViewportBottomHeight();
     if (bottom_h > 0.0f)
     {
@@ -471,11 +641,46 @@ void ViewerAppBase::drawCanvasHudOverlay()
         ImGui::PopStyleVar(2);
     }
 
+    // Transient status toast banner (top-center)
+    if (m_toast_timer_sec > 0.0f && !m_toast_message.empty())
+    {
+        const ImVec2 toast_pos(static_cast<float>(m_window_w) * 0.5f, 64.0f);
+        ImGui::SetNextWindowPos(toast_pos, ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.90f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg,
+                              m_toast_is_error ? ImVec4(0.45f, 0.12f, 0.12f, 0.92f)
+                                               : ImVec4(0.11f, 0.24f, 0.34f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_Border,
+                              m_toast_is_error ? ImVec4(0.95f, 0.38f, 0.32f, 0.95f)
+                                               : ImVec4(0.36f, 0.78f, 1.00f, 0.90f));
+        const ImGuiWindowFlags toast_flags =
+            ImGuiWindowFlags_NoDecoration |
+            ImGuiWindowFlags_AlwaysAutoResize |
+            ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_NoFocusOnAppearing |
+            ImGuiWindowFlags_NoNav |
+            ImGuiWindowFlags_NoInputs;
+        if (ImGui::Begin("##StatusToast", nullptr, toast_flags))
+        {
+            ImGui::TextColored(m_toast_is_error ? ImVec4(1.0f, 0.85f, 0.82f, 1.0f)
+                                                : ImVec4(0.88f, 0.96f, 1.0f, 1.0f),
+                               "%s", m_toast_message.c_str());
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+    }
+
+    // In-app file browser modal fallback
+    std::vector<std::string> picked_paths;
+    bool picked_add_mode = false;
+    if (m_file_dialog.draw(picked_paths, picked_add_mode, m_resources_path))
+        importSelectedPaths(picked_paths, picked_add_mode);
+
     const float hint_y = static_cast<float>(m_window_h) - bottom_h - 24.0f;
     ImGui::GetForegroundDrawList()->AddText(
         ImVec2(14.0f, hint_y),
         IM_COL32(210, 220, 235, 165),
-        "MMB/RMB/Alt+LMB: Orbit | Shift+MMB/RMB: Pan | Scroll: Zoom | F: Frame | Q/W/E/R: Gizmo | F2: Debug Win | F3: Tree Win");
+        "MMB/RMB/Alt+LMB: Orbit | Shift+MMB/RMB: Pan | Scroll: Zoom | Ctrl+O: Import | F: Frame | Q/W/E/R: Gizmo | F2: Debug | F3: Tree");
 }
 
 void ViewerAppBase::drawDebugContents()
@@ -584,6 +789,7 @@ void ViewerAppBase::drawHelpModal()
         ImGui::BulletText("Camera Presets: 1 (Front), 3 (Right), 7 (Top), 0 (Iso), F (Frame)");
         ImGui::BulletText("F2: Toggle Debugging & Performance Window");
         ImGui::BulletText("F3: Toggle Included Files & Scene Tree Window");
+        ImGui::BulletText("Ctrl+O: Import .rms / .rsh / .ran (with auto-imported companions)");
         ImGui::BulletText("Space: Toggle playback / turntable spin");
         ImGui::BulletText("Esc: Exit application");
         ImGui::Separator();
@@ -624,6 +830,7 @@ void ViewerAppBase::onFree()
     m_tree_window.destroy();
     m_debug_window.destroy();
     onViewerFree();
+    RoxResources::setResourcesPath(m_resources_path.c_str());
     m_debug_draw.release();
     m_turntable_grid.release();
     m_white_tex.unload();
@@ -732,12 +939,23 @@ void ViewerAppBase::onKeyDown(unsigned int key, bool pressed)
 
     if (key == ::RoxInput::KEY_ESCAPE)
     {
+        if (m_file_dialog.isOpen())
+        {
+            m_file_dialog.close();
+            return;
+        }
         finish();
         return;
     }
 
-    if (m_imgui.wantTextInput())
+    if (m_file_dialog.isOpen() || m_imgui.wantTextInput())
         return;
+
+    if (m_imgui.isCtrlDown() && key == ::RoxInput::KEY_O)
+    {
+        triggerImportDialog(ImportFilterMode::AllRox);
+        return;
+    }
 
     switch (key)
     {
