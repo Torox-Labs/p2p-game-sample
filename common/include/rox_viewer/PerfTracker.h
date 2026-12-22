@@ -18,6 +18,7 @@ public:
     void beginFrame();
     void markUpdateEnd();
     void markSceneRenderEnd();
+    void markMainUiEnd();
     void snapshotRenderStats(const RoxRender::Statistics& stats);
     void endFrame(unsigned int dt_ms);
 
@@ -30,6 +31,7 @@ public:
     float getUpdateMs() const { return m_update_ms; }
     float getSceneRenderMs() const { return m_scene_render_ms; }
     float getUiRenderMs() const { return m_ui_render_ms; }
+    float getToolWindowsMs() const { return m_tool_windows_ms; }
 
     uint64_t getFrameCount() const { return m_frame_count; }
     const RoxRender::Statistics& getRenderStats() const { return m_render_stats; }
@@ -43,6 +45,7 @@ private:
     TimePoint m_frame_start;
     TimePoint m_after_update;
     TimePoint m_after_scene;
+    TimePoint m_after_main_ui;
 
     std::array<float, kHistorySize> m_history;
     size_t m_history_idx;
@@ -57,6 +60,7 @@ private:
     float m_update_ms;
     float m_scene_render_ms;
     float m_ui_render_ms;
+    float m_tool_windows_ms;
 
     uint64_t m_frame_count;
     RoxRender::Statistics m_render_stats;

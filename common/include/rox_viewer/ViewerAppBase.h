@@ -3,16 +3,17 @@
 #include "GizmoHelper.h"
 #include "ImGuiRoxBackend.h"
 #include "LogCapture.h"
+#include "NativeToolWindow.h"
 #include "OrbitCamera.h"
 #include "PerfTracker.h"
 #include "ResourceTree.h"
 #include "TurntableGrid.h"
-#include "ViewportFbo.h"
 
 #include <RoxApp/RoxApp.h>
 #include <RoxMath/RoxRay.h>
 #include <RoxRender/RoxDebugDraw.h>
 #include <RoxScene/RoxTexture.h>
+#include <functional>
 #include <imgui.h>
 #include <string>
 #include <vector>
@@ -34,7 +35,7 @@ struct ViewerLaunchConfig
 class ViewerAppBase : public RoxApp::RoxApp
 {
 public:
-    ViewerAppBase(const ViewerLaunchConfig& config, const char* default_title);
+    ViewerAppBase(const ViewerLaunchConfig& config, const char* default_title, const char* short_name = nullptr);
     ~ViewerAppBase() override;
 
     const ViewerLaunchConfig& getLaunchConfig() const { return m_config; }
@@ -61,6 +62,11 @@ protected:
     virtual void onViewerFrameSelection() { m_camera.reset(); }
     virtual const char* getViewerHelpText() const { return "3D Turntable Viewer"; }
 
+    // Queue GPU / RoxScene resource mutations triggered from Window 2 or Window 3
+    // so they execute safely while Window 1's OpenGL context is current.
+    void deferMainContextAction(std::function<void()> action);
+    void flushDeferredActions();
+
     // Shared helpers accessible to subclasses
     OrbitCamera& camera() { return m_camera; }
     const OrbitCamera& camera() const { return m_camera; }
@@ -85,8 +91,8 @@ protected:
     float getGizmoSnapValue() const { return m_gizmo_snap_val; }
     bool isAabbVisible() const { return m_show_aabb; }
 
-    const ImVec2& getViewportScreenPos() const { return m_vp_screen_pos; }
-    const ImVec2& getViewportScreenSize() const { return m_vp_screen_size; }
+    unsigned int getMainWindowWidth() const { return m_window_w; }
+    unsigned int getMainWindowHeight() const { return m_window_h; }
     const std::string& getResolvedResourcesPath() const { return m_resources_path; }
     void rescanResources();
 
@@ -108,7 +114,7 @@ private:
     void onRestore() override;
     void onFree() override;
 
-    // RoxInput overrides
+    // RoxInput overrides (Window 1 canvas)
     void onMouseMove(int x, int y) override;
     void onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed) override;
     void onMouseScroll(int dx, int dy) override;
@@ -116,19 +122,22 @@ private:
     void onKeyUp(unsigned int key, bool pressed) override;
     void onCharcode(unsigned int key, bool pressed, bool autorepeat) override;
 
-    void drawMenuBarAndDockSpace();
-    void drawViewportWindow();
-    void drawDebugWindow();
-    void drawTreeWindow();
+    void drawMainMenuBar();
+    void drawCanvasHudOverlay();
+    void drawDebugContents();
+    void drawTreeContents();
     void drawHelpModal();
+    void arrangeWindows();
 
     ViewerLaunchConfig m_config;
     std::string m_base_title;
+    std::string m_short_name;
     std::string m_resources_path;
 
     ImGuiRoxBackend m_imgui;
+    NativeToolWindow m_debug_window;
+    NativeToolWindow m_tree_window;
     OrbitCamera m_camera;
-    ViewportFbo m_viewport_fbo;
     TurntableGrid m_turntable_grid;
     LogCapture m_log_capture;
     PerfTracker m_perf;
@@ -136,19 +145,11 @@ private:
     RoxScene::RoxTexture m_white_tex;
     RoxRender::RoxDebugDraw m_debug_draw;
 
+    std::vector<std::function<void()>> m_deferred_actions;
+
     unsigned int m_window_w;
     unsigned int m_window_h;
-    unsigned int m_vp_w;
-    unsigned int m_vp_h;
-    ImVec2 m_vp_screen_pos;
-    ImVec2 m_vp_screen_size;
-    bool m_viewport_hovered;
-
-    bool m_show_viewport;
-    bool m_show_debug;
-    bool m_show_tree;
     bool m_show_help_popup;
-    bool m_reset_dock_layout;
 
     bool m_turntable_spin;
     float m_turntable_speed_deg;

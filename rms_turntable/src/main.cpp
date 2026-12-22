@@ -200,7 +200,7 @@ class RmsTurntableApp : public RoxViewer::ViewerAppBase
 {
 public:
     explicit RmsTurntableApp(const RoxViewer::ViewerLaunchConfig& cfg)
-        : RoxViewer::ViewerAppBase(cfg, "Rox Engine - RMS Mesh Turntable (FHD)"),
+        : RoxViewer::ViewerAppBase(cfg, "Rox Engine - RMS Mesh Turntable (FHD)", "RMS Turntable"),
           m_selected_idx(-1),
           m_selected_group(-1),
           m_has_last_hit(false),
@@ -864,15 +864,19 @@ private:
 
                 if (remove_idx >= 0 && remove_idx < static_cast<int>(m_stage.size()))
                 {
-                    m_stage[remove_idx].mesh.unload();
-                    m_stage.erase(m_stage.begin() + remove_idx);
-                    if (m_stage.empty())
-                        m_selected_idx = -1;
-                    else
-                        m_selected_idx = std::min(m_selected_idx, static_cast<int>(m_stage.size()) - 1);
-                    m_selected_group = -1;
-                    m_has_last_hit = false;
-                    refreshHighlights();
+                    deferMainContextAction([this, remove_idx]() {
+                        if (remove_idx < 0 || remove_idx >= static_cast<int>(m_stage.size()))
+                            return;
+                        m_stage[remove_idx].mesh.unload();
+                        m_stage.erase(m_stage.begin() + remove_idx);
+                        if (m_stage.empty())
+                            m_selected_idx = -1;
+                        else
+                            m_selected_idx = std::min(m_selected_idx, static_cast<int>(m_stage.size()) - 1);
+                        m_selected_group = -1;
+                        m_has_last_hit = false;
+                        refreshHighlights();
+                    });
                 }
             }
         }
@@ -894,9 +898,12 @@ private:
                     [this](const RoxViewer::FileEntry& entry, bool add_action) {
                         if (entry.kind == RoxViewer::FileKind::Rms)
                         {
-                            loadRmsOntoStage(entry.relative_path, add_action);
-                            if (!add_action)
-                                onViewerFrameSelection();
+                            const std::string path = entry.relative_path;
+                            deferMainContextAction([this, path, add_action]() {
+                                loadRmsOntoStage(path, add_action);
+                                if (!add_action)
+                                    onViewerFrameSelection();
+                            });
                         }
                     });
             }

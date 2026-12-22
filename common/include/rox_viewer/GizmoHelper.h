@@ -50,6 +50,8 @@ namespace GizmoHelper
                       const RoxScene::RoxCamera& cam,
                       const ImVec2& vp_pos,
                       const ImVec2& vp_size);
+
+    bool isGizmoBlockingCanvas();
 }
 
 } // namespace RoxViewer

@@ -13,10 +13,7 @@
 #include <RoxSystem/RoxSystem.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdlib>
-#include <cstring>
-#include <imgui_internal.h>
 #include <iostream>
 #include <sstream>
 
@@ -59,21 +56,13 @@ ViewerLaunchConfig ViewerLaunchConfig::parseArgs(int argc, char** argv)
     return cfg;
 }
 
-ViewerAppBase::ViewerAppBase(const ViewerLaunchConfig& config, const char* default_title)
+ViewerAppBase::ViewerAppBase(const ViewerLaunchConfig& config, const char* default_title, const char* short_name)
     : m_config(config),
       m_base_title(default_title ? default_title : "Rox Viewer"),
+      m_short_name(short_name ? short_name : m_base_title),
       m_window_w(config.width),
       m_window_h(config.height),
-      m_vp_w(1080),
-      m_vp_h(960),
-      m_vp_screen_pos(0.0f, 0.0f),
-      m_vp_screen_size(1080.0f, 960.0f),
-      m_viewport_hovered(false),
-      m_show_viewport(true),
-      m_show_debug(true),
-      m_show_tree(true),
       m_show_help_popup(false),
-      m_reset_dock_layout(true),
       m_turntable_spin(true),
       m_turntable_speed_deg(22.0f),
       m_turntable_angle_deg(0.0f),
@@ -100,14 +89,41 @@ ViewerAppBase::ViewerAppBase(const ViewerLaunchConfig& config, const char* defau
 
 ViewerAppBase::~ViewerAppBase()
 {
-    // Safety net if destruction happens without onFree()
     if (!m_freed)
         m_log_capture.uninstall();
+}
+
+void ViewerAppBase::deferMainContextAction(std::function<void()> action)
+{
+    if (action)
+        m_deferred_actions.push_back(std::move(action));
+}
+
+void ViewerAppBase::flushDeferredActions()
+{
+    if (m_deferred_actions.empty())
+        return;
+
+    std::vector<std::function<void()>> batch;
+    batch.swap(m_deferred_actions);
+    for (auto& fn : batch)
+    {
+        if (fn)
+            fn();
+    }
 }
 
 void ViewerAppBase::rescanResources()
 {
     m_resource_tree.scan(m_resources_path);
+}
+
+void ViewerAppBase::arrangeWindows()
+{
+    m_tree_window.setPosition(40, 60);
+    m_tree_window.focus();
+    m_debug_window.setPosition(1420, 60);
+    m_debug_window.focus();
 }
 
 bool ViewerAppBase::onSplash()
@@ -157,9 +173,9 @@ void ViewerAppBase::onInit()
     RoxScene::RoxMaterial::highlightMissingTextures(m_highlight_missing_tex);
     RoxScene::RoxMesh::setFrustumCull(m_frustum_cull);
 
-    if (!m_imgui.init(m_window_w, m_window_h))
+    if (!m_imgui.init(m_window_w, m_window_h, true))
     {
-        RoxLogger::log() << "[Viewer] ERROR: Failed to initialize Dear ImGui OpenGL3 backend\n";
+        RoxLogger::log() << "[Viewer] ERROR: Failed to initialize main canvas ImGui backend\n";
         finish();
         return;
     }
@@ -168,12 +184,29 @@ void ViewerAppBase::onInit()
                      << " | " << m_imgui.getGlRenderer()
                      << " | " << m_imgui.getGlVersion() << "\n";
 
+    // Open standalone native OS tool windows alongside the main FHD 3D canvas
+    const std::string tree_title = "Included Files & Scene Tree - " + m_short_name;
+    const std::string debug_title = "Debugging & Performance - " + m_short_name;
+
+    const bool tree_ok = m_tree_window.create(tree_title.c_str(), 40, 60, 400, 920);
+    const bool debug_ok = m_debug_window.create(debug_title.c_str(), 1420, 60, 480, 920);
+
+    RoxLogger::log() << "[Viewer] Window 2 (Debug): created=" << debug_ok
+                     << " handle=" << m_debug_window.getNativeHandle()
+                     << " size=" << m_debug_window.getWidth() << "x" << m_debug_window.getHeight() << "\n";
+    RoxLogger::log() << "[Viewer] Window 3 (Tree):  created=" << tree_ok
+                     << " handle=" << m_tree_window.getNativeHandle()
+                     << " size=" << m_tree_window.getWidth() << "x" << m_tree_window.getHeight() << "\n";
+
     onViewerInit();
 }
 
 void ViewerAppBase::onFrame(unsigned int dt)
 {
     m_perf.beginFrame();
+
+    // Run deferred GPU/scene actions on Window 1's OpenGL context
+    flushDeferredActions();
 
     const unsigned int clamped_dt = (dt > 100u) ? 100u : dt;
     if (m_turntable_spin)
@@ -188,58 +221,52 @@ void ViewerAppBase::onFrame(unsigned int dt)
     onViewerUpdate(clamped_dt);
     m_perf.markUpdateEnd();
 
-    // Render 3D scene into offscreen ViewportFbo at current viewport size
-    m_viewport_fbo.ensureSize(m_vp_w, m_vp_h);
-
+    // Direct full-FHD 3D rendering onto Window 1 backbuffer
     RoxRender::Statistics::beginFrame();
-    if (m_viewport_fbo.isComplete())
-    {
-        m_viewport_fbo.bind();
-        RoxRender::setViewport(0, 0, static_cast<int>(m_vp_w), static_cast<int>(m_vp_h));
-        RoxRender::setClearColor(0.11f, 0.13f, 0.17f, 1.0f);
-        RoxRender::clear(true, true);
+    RoxRender::setViewport(0, 0, static_cast<int>(m_window_w), static_cast<int>(m_window_h));
+    RoxRender::setClearColor(0.11f, 0.13f, 0.17f, 1.0f);
+    RoxRender::clear(true, true);
 
-        const float aspect = static_cast<float>(m_vp_w) / static_cast<float>(std::max(1u, m_vp_h));
-        m_camera.applyTo(RoxScene::getCamera(), aspect);
+    const float aspect = static_cast<float>(m_window_w) / static_cast<float>(std::max(1u, m_window_h));
+    m_camera.applyTo(RoxScene::getCamera(), aspect);
 
-        m_turntable_grid.draw(m_turntable_angle_deg, m_show_grid, m_show_turntable, m_show_axes);
-        onViewerRender3D();
+    m_turntable_grid.draw(m_turntable_angle_deg, m_show_grid, m_show_turntable, m_show_axes);
+    onViewerRender3D();
 
-        m_viewport_fbo.unbind();
-    }
     m_perf.snapshotRenderStats(RoxRender::Statistics::get());
     m_perf.markSceneRenderEnd();
 
-    // Begin Dear ImGui + ImGuizmo frame and build the 3 dockable windows
+    // Window 1 lightweight HUD + full-canvas ImGuizmo overlay
     m_imgui.newFrame(dt, m_window_w, m_window_h);
-    drawMenuBarAndDockSpace();
+    drawMainMenuBar();
+    drawCanvasHudOverlay();
 
-    if (m_show_tree)
-        drawTreeWindow();
-    if (m_show_viewport)
-        drawViewportWindow();
-    if (m_show_debug)
-        drawDebugWindow();
+    const ImVec2 canvas_pos(0.0f, 0.0f);
+    const ImVec2 canvas_size(static_cast<float>(m_window_w), static_cast<float>(m_window_h));
+    onViewerViewportGizmo(canvas_pos, canvas_size);
+    GizmoHelper::drawViewCube(m_camera, RoxScene::getCamera(), canvas_pos, canvas_size);
+
     drawHelpModal();
-
-    // Present Dear ImGui to main window backbuffer
-    RoxRender::setViewport(0, 0, static_cast<int>(m_window_w), static_cast<int>(m_window_h));
-    RoxRender::setClearColor(0.08f, 0.09f, 0.11f, 1.0f);
-    RoxRender::clear(true, false);
     m_imgui.renderDrawData();
+    m_perf.markMainUiEnd();
 
-    // CRITICAL: invalidate RoxRenderOpengl cached GL state after ImGui draws directly with GL
+    // Window 2 & Window 3: independent standalone native OS windows
+    m_debug_window.render(dt, [this]() { drawDebugContents(); });
+    m_tree_window.render(dt, [this]() { drawTreeContents(); });
+
+    // Restore/invalidate RoxRenderOpengl cached GL state after ImGui & tool window draws
     RoxRender::applyState(true);
-
     m_perf.endFrame(dt);
 
     if (m_config.smoke_test_frames > 0 && m_perf.getFrameCount() >= m_config.smoke_test_frames)
     {
         const RoxRender::Statistics& st = m_perf.getRenderStats();
         std::cout << "[SMOKE] frames=" << m_perf.getFrameCount()
-                  << " win=" << m_window_w << "x" << m_window_h
-                  << " vp=" << m_vp_w << "x" << m_vp_h
-                  << " fbo_complete=" << (m_viewport_fbo.isComplete() ? 1 : 0)
+                  << " win1=" << m_window_w << "x" << m_window_h
+                  << " win2=" << m_debug_window.getWidth() << "x" << m_debug_window.getHeight()
+                  << "(open=" << (m_debug_window.isVisible() ? 1 : 0) << ")"
+                  << " win3=" << m_tree_window.getWidth() << "x" << m_tree_window.getHeight()
+                  << "(open=" << (m_tree_window.isVisible() ? 1 : 0) << ")"
                   << " draws=" << st.draw_count
                   << " verts=" << st.verts_count
                   << " opaque_polys=" << st.opaque_poly_count
@@ -250,263 +277,222 @@ void ViewerAppBase::onFrame(unsigned int dt)
     }
 }
 
-void ViewerAppBase::drawMenuBarAndDockSpace()
+void ViewerAppBase::drawMainMenuBar()
 {
-    ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
-    ImGui::SetNextWindowViewport(viewport->ID);
-
-    const ImGuiWindowFlags host_flags =
-        ImGuiWindowFlags_MenuBar |
-        ImGuiWindowFlags_NoDocking |
-        ImGuiWindowFlags_NoTitleBar |
-        ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoResize |
-        ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoBringToFrontOnFocus |
-        ImGuiWindowFlags_NoNavFocus |
-        ImGuiWindowFlags_NoBackground;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::Begin("DockSpaceHost", nullptr, host_flags);
-    ImGui::PopStyleVar(3);
-
-    if (ImGui::BeginMenuBar())
-    {
-        if (ImGui::BeginMenu("File"))
-        {
-            onViewerDrawFileMenuItems();
-            if (ImGui::MenuItem("Rescan Resources"))
-                rescanResources();
-            ImGui::Separator();
-            if (ImGui::MenuItem("Exit", "Esc"))
-                finish();
-            ImGui::EndMenu();
-        }
-
-        if (ImGui::BeginMenu("View"))
-        {
-            ImGui::MenuItem("3D Viewport", nullptr, &m_show_viewport);
-            ImGui::MenuItem("Debugging & Performance", nullptr, &m_show_debug);
-            ImGui::MenuItem("Included Files & Scene Tree", nullptr, &m_show_tree);
-            ImGui::Separator();
-            ImGui::MenuItem("Floor Grid", nullptr, &m_show_grid);
-            ImGui::MenuItem("Turntable Ring", nullptr, &m_show_turntable);
-            ImGui::MenuItem("World Axes", nullptr, &m_show_axes);
-            ImGui::MenuItem("Selection AABB", nullptr, &m_show_aabb);
-            ImGui::Separator();
-            if (ImGui::MenuItem("Reset 3-Window Layout"))
-                m_reset_dock_layout = true;
-            ImGui::EndMenu();
-        }
-
-        if (ImGui::BeginMenu("Camera"))
-        {
-            if (ImGui::MenuItem("Frame Selection", "F"))
-                onViewerFrameSelection();
-            if (ImGui::MenuItem("Reset Camera"))
-                m_camera.reset();
-            ImGui::Separator();
-            if (ImGui::MenuItem("Front", "1"))  m_camera.setPreset(CameraPreset::Front);
-            if (ImGui::MenuItem("Back"))        m_camera.setPreset(CameraPreset::Back);
-            if (ImGui::MenuItem("Left"))        m_camera.setPreset(CameraPreset::Left);
-            if (ImGui::MenuItem("Right", "3"))  m_camera.setPreset(CameraPreset::Right);
-            if (ImGui::MenuItem("Top", "7"))    m_camera.setPreset(CameraPreset::Top);
-            if (ImGui::MenuItem("Isometric", "0")) m_camera.setPreset(CameraPreset::Iso);
-            ImGui::EndMenu();
-        }
-
-        if (ImGui::BeginMenu("Gizmo"))
-        {
-            if (ImGui::MenuItem("Select / None", "Q", m_gizmo_op == GizmoOp::None))      m_gizmo_op = GizmoOp::None;
-            if (ImGui::MenuItem("Translate", "W", m_gizmo_op == GizmoOp::Translate))     m_gizmo_op = GizmoOp::Translate;
-            if (ImGui::MenuItem("Rotate", "E", m_gizmo_op == GizmoOp::Rotate))           m_gizmo_op = GizmoOp::Rotate;
-            if (ImGui::MenuItem("Scale", "R", m_gizmo_op == GizmoOp::Scale))             m_gizmo_op = GizmoOp::Scale;
-            ImGui::Separator();
-            if (ImGui::MenuItem("Local Space", nullptr, m_gizmo_space == GizmoSpace::Local)) m_gizmo_space = GizmoSpace::Local;
-            if (ImGui::MenuItem("World Space", nullptr, m_gizmo_space == GizmoSpace::World)) m_gizmo_space = GizmoSpace::World;
-            ImGui::Separator();
-            ImGui::MenuItem("Snap", nullptr, &m_gizmo_snap);
-            ImGui::SetNextItemWidth(90.0f);
-            ImGui::DragFloat("Snap Step", &m_gizmo_snap_val, 0.05f, 0.05f, 5.0f, "%.2f");
-            ImGui::EndMenu();
-        }
-
-        if (ImGui::BeginMenu("Help"))
-        {
-            if (ImGui::MenuItem("Controls & Shortcuts"))
-                m_show_help_popup = true;
-            ImGui::EndMenu();
-        }
-
-        // Right-aligned live summary in menu bar
-        std::ostringstream status;
-        status.precision(1);
-        status << std::fixed << m_perf.getFps() << " FPS | "
-               << m_perf.getLastFrameMs() << " ms | VP "
-               << m_vp_w << "x" << m_vp_h;
-        const std::string status_str = status.str();
-        const float text_w = ImGui::CalcTextSize(status_str.c_str()).x;
-        const float target_x = ImGui::GetWindowWidth() - text_w - 14.0f;
-        if (target_x > ImGui::GetCursorPosX() + 12.0f)
-        {
-            ImGui::SetCursorPosX(target_x);
-            ImGui::TextDisabled("%s", status_str.c_str());
-        }
-
-        ImGui::EndMenuBar();
-    }
-
-    const ImGuiID dockspace_id = ImGui::GetID("RoxViewerDockSpace");
-    if (m_reset_dock_layout)
-    {
-        m_reset_dock_layout = false;
-        ImGui::DockBuilderRemoveNode(dockspace_id);
-        ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
-        ImGui::DockBuilderSetNodeSize(dockspace_id, viewport->WorkSize);
-
-        ImGuiID dock_main = dockspace_id;
-        ImGuiID dock_left = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Left, 0.20f, nullptr, &dock_main);
-        ImGuiID dock_right = ImGui::DockBuilderSplitNode(dock_main, ImGuiDir_Right, 0.30f, nullptr, &dock_main);
-
-        ImGui::DockBuilderDockWindow("Included Files & Scene Tree", dock_left);
-        ImGui::DockBuilderDockWindow("3D Viewport", dock_main);
-        ImGui::DockBuilderDockWindow("Debugging & Performance", dock_right);
-        ImGui::DockBuilderFinish(dockspace_id);
-    }
-
-    ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_None);
-    ImGui::End();
-}
-
-void ViewerAppBase::drawViewportWindow()
-{
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4.0f, 4.0f));
-    const bool visible = ImGui::Begin("3D Viewport", &m_show_viewport, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::PopStyleVar();
-
-    if (!visible)
-    {
-        m_viewport_hovered = false;
-        ImGui::End();
+    if (!ImGui::BeginMainMenuBar())
         return;
-    }
 
-    // Compact toolbar at top of 3D canvas
-    auto gizmoBtn = [&](const char* label, GizmoOp op) {
-        const bool active = (m_gizmo_op == op);
-        if (active)
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.52f, 0.80f, 1.0f));
-        if (ImGui::SmallButton(label))
-            m_gizmo_op = op;
-        if (active)
-            ImGui::PopStyleColor();
-    };
-
-    gizmoBtn("Q:Off", GizmoOp::None);
-    ImGui::SameLine();
-    gizmoBtn("W:Move", GizmoOp::Translate);
-    ImGui::SameLine();
-    gizmoBtn("E:Rot", GizmoOp::Rotate);
-    ImGui::SameLine();
-    gizmoBtn("R:Scale", GizmoOp::Scale);
-    ImGui::SameLine();
-    if (ImGui::SmallButton(m_gizmo_space == GizmoSpace::Local ? "Local" : "World"))
+    if (ImGui::BeginMenu("File"))
     {
-        m_gizmo_space = (m_gizmo_space == GizmoSpace::Local) ? GizmoSpace::World : GizmoSpace::Local;
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
-    if (ImGui::SmallButton(m_turntable_spin ? "Spin: ON" : "Spin: OFF"))
-        m_turntable_spin = !m_turntable_spin;
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(76.0f);
-    ImGui::DragFloat("##spin_spd", &m_turntable_speed_deg, 1.0f, -180.0f, 180.0f, "%.0f deg/s");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Zero"))
-        m_turntable_angle_deg = 0.0f;
-    ImGui::SameLine();
-    ImGui::TextDisabled("|");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Frame"))
-        onViewerFrameSelection();
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Reset Cam"))
-        m_camera.reset();
-
-    onViewerDrawViewportToolbarExtras();
-
-    ImGui::Separator();
-
-    const float bottom_h = onViewerViewportBottomHeight();
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    if (bottom_h > 0.0f)
-        avail.y -= (bottom_h + 6.0f);
-
-    avail.x = std::max(avail.x, 64.0f);
-    avail.y = std::max(avail.y, 64.0f);
-
-    m_vp_w = static_cast<unsigned int>(avail.x);
-    m_vp_h = static_cast<unsigned int>(avail.y);
-
-    m_vp_screen_pos = ImGui::GetCursorScreenPos();
-    m_vp_screen_size = avail;
-
-    if (m_viewport_fbo.isComplete())
-    {
-        const ImTextureID tex_id = static_cast<ImTextureID>(static_cast<uintptr_t>(m_viewport_fbo.getColorGlTexId()));
-        // Flip V because OpenGL texture origin is bottom-left while ImGui is top-left
-        ImGui::Image(tex_id, m_vp_screen_size, ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
-    }
-    else
-    {
-        ImGui::Dummy(m_vp_screen_size);
-        ImGui::GetWindowDrawList()->AddText(
-            ImVec2(m_vp_screen_pos.x + 16.0f, m_vp_screen_pos.y + 16.0f),
-            IM_COL32(255, 110, 100, 255),
-            "Offscreen Viewport FBO incomplete — see Debugging & Performance log.");
-    }
-
-    m_viewport_hovered = ImGui::IsItemHovered();
-
-    // Draw ImGuizmo object/bone manipulator + top-right orientation cube
-    onViewerViewportGizmo(m_vp_screen_pos, m_vp_screen_size);
-    GizmoHelper::drawViewCube(m_camera, RoxScene::getCamera(), m_vp_screen_pos, m_vp_screen_size);
-
-    // Subtle hint overlay in bottom-left of the 3D canvas
-    ImGui::GetWindowDrawList()->AddText(
-        ImVec2(m_vp_screen_pos.x + 10.0f, m_vp_screen_pos.y + m_vp_screen_size.y - 22.0f),
-        IM_COL32(210, 220, 235, 160),
-        "MMB/RMB/Alt+LMB: Orbit  |  Shift+MMB/RMB: Pan  |  Scroll: Zoom  |  F: Frame  |  Q/W/E/R: Gizmo");
-
-    if (bottom_h > 0.0f)
-    {
+        onViewerDrawFileMenuItems();
+        if (ImGui::MenuItem("Rescan Resources"))
+            rescanResources();
         ImGui::Separator();
-        onViewerViewportBottomBar();
+        if (ImGui::MenuItem("Exit", "Esc"))
+            finish();
+        ImGui::EndMenu();
     }
 
-    ImGui::End();
+    if (ImGui::BeginMenu("Windows"))
+    {
+        bool dbg_vis = m_debug_window.isVisible();
+        if (ImGui::MenuItem("Debugging & Performance", "F2", &dbg_vis))
+        {
+            m_debug_window.setVisible(dbg_vis);
+            if (dbg_vis)
+                m_debug_window.focus();
+        }
+
+        bool tree_vis = m_tree_window.isVisible();
+        if (ImGui::MenuItem("Included Files & Scene Tree", "F3", &tree_vis))
+        {
+            m_tree_window.setVisible(tree_vis);
+            if (tree_vis)
+                m_tree_window.focus();
+        }
+
+        ImGui::Separator();
+        if (ImGui::MenuItem("Show All Windows"))
+        {
+            m_tree_window.focus();
+            m_debug_window.focus();
+        }
+        if (ImGui::MenuItem("Arrange Windows"))
+            arrangeWindows();
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("View"))
+    {
+        ImGui::MenuItem("Floor Grid", nullptr, &m_show_grid);
+        ImGui::MenuItem("Turntable Ring", nullptr, &m_show_turntable);
+        ImGui::MenuItem("World Axes", nullptr, &m_show_axes);
+        ImGui::MenuItem("Selection AABB", nullptr, &m_show_aabb);
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Camera"))
+    {
+        if (ImGui::MenuItem("Frame Selection", "F"))
+            onViewerFrameSelection();
+        if (ImGui::MenuItem("Reset Camera"))
+            m_camera.reset();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Front", "1"))     m_camera.setPreset(CameraPreset::Front);
+        if (ImGui::MenuItem("Back"))           m_camera.setPreset(CameraPreset::Back);
+        if (ImGui::MenuItem("Left"))           m_camera.setPreset(CameraPreset::Left);
+        if (ImGui::MenuItem("Right", "3"))     m_camera.setPreset(CameraPreset::Right);
+        if (ImGui::MenuItem("Top", "7"))       m_camera.setPreset(CameraPreset::Top);
+        if (ImGui::MenuItem("Isometric", "0")) m_camera.setPreset(CameraPreset::Iso);
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Gizmo"))
+    {
+        if (ImGui::MenuItem("Select / None", "Q", m_gizmo_op == GizmoOp::None))          m_gizmo_op = GizmoOp::None;
+        if (ImGui::MenuItem("Translate", "W", m_gizmo_op == GizmoOp::Translate))         m_gizmo_op = GizmoOp::Translate;
+        if (ImGui::MenuItem("Rotate", "E", m_gizmo_op == GizmoOp::Rotate))               m_gizmo_op = GizmoOp::Rotate;
+        if (ImGui::MenuItem("Scale", "R", m_gizmo_op == GizmoOp::Scale))                 m_gizmo_op = GizmoOp::Scale;
+        ImGui::Separator();
+        if (ImGui::MenuItem("Local Space", nullptr, m_gizmo_space == GizmoSpace::Local)) m_gizmo_space = GizmoSpace::Local;
+        if (ImGui::MenuItem("World Space", nullptr, m_gizmo_space == GizmoSpace::World)) m_gizmo_space = GizmoSpace::World;
+        ImGui::Separator();
+        ImGui::MenuItem("Snap", nullptr, &m_gizmo_snap);
+        ImGui::SetNextItemWidth(90.0f);
+        ImGui::DragFloat("Snap Step", &m_gizmo_snap_val, 0.05f, 0.05f, 5.0f, "%.2f");
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Help"))
+    {
+        if (ImGui::MenuItem("Controls & Shortcuts"))
+            m_show_help_popup = true;
+        ImGui::EndMenu();
+    }
+
+    std::ostringstream status;
+    status.precision(1);
+    status << std::fixed << m_perf.getFps() << " FPS | "
+           << m_perf.getLastFrameMs() << " ms | "
+           << m_window_w << "x" << m_window_h
+           << " | Win2:" << (m_debug_window.isVisible() ? "ON" : "OFF")
+           << " Win3:" << (m_tree_window.isVisible() ? "ON" : "OFF");
+    const std::string status_str = status.str();
+    const float text_w = ImGui::CalcTextSize(status_str.c_str()).x;
+    const float target_x = ImGui::GetWindowWidth() - text_w - 14.0f;
+    if (target_x > ImGui::GetCursorPosX() + 12.0f)
+    {
+        ImGui::SetCursorPosX(target_x);
+        ImGui::TextDisabled("%s", status_str.c_str());
+    }
+
+    ImGui::EndMainMenuBar();
 }
 
-void ViewerAppBase::drawDebugWindow()
+void ViewerAppBase::drawCanvasHudOverlay()
 {
-    if (!ImGui::Begin("Debugging & Performance", &m_show_debug))
+    // Compact translucent toolbar pill in top-left of the FHD canvas
+    ImGui::SetNextWindowPos(ImVec2(12.0f, 32.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.80f);
+    const ImGuiWindowFlags pill_flags =
+        ImGuiWindowFlags_NoDecoration |
+        ImGuiWindowFlags_AlwaysAutoResize |
+        ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav;
+
+    if (ImGui::Begin("##CanvasToolbar", nullptr, pill_flags))
     {
-        ImGui::End();
-        return;
+        auto gizmoBtn = [&](const char* label, GizmoOp op) {
+            const bool active = (m_gizmo_op == op);
+            if (active)
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.52f, 0.80f, 1.0f));
+            if (ImGui::SmallButton(label))
+                m_gizmo_op = op;
+            if (active)
+                ImGui::PopStyleColor();
+        };
+
+        gizmoBtn("Q:Off", GizmoOp::None);
+        ImGui::SameLine();
+        gizmoBtn("W:Move", GizmoOp::Translate);
+        ImGui::SameLine();
+        gizmoBtn("E:Rot", GizmoOp::Rotate);
+        ImGui::SameLine();
+        gizmoBtn("R:Scale", GizmoOp::Scale);
+        ImGui::SameLine();
+        if (ImGui::SmallButton(m_gizmo_space == GizmoSpace::Local ? "Local" : "World"))
+        {
+            m_gizmo_space = (m_gizmo_space == GizmoSpace::Local) ? GizmoSpace::World : GizmoSpace::Local;
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(m_turntable_spin ? "Spin: ON" : "Spin: OFF"))
+            m_turntable_spin = !m_turntable_spin;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(76.0f);
+        ImGui::DragFloat("##spin_spd", &m_turntable_speed_deg, 1.0f, -180.0f, 180.0f, "%.0f deg/s");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Zero"))
+            m_turntable_angle_deg = 0.0f;
+        ImGui::SameLine();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Frame"))
+            onViewerFrameSelection();
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Reset Cam"))
+            m_camera.reset();
+
+        onViewerDrawViewportToolbarExtras();
     }
+    ImGui::End();
+
+    // Optional bottom-edge HUD bar (used by ran_turntable for timeline scrubber)
+    const float bottom_h = onViewerViewportBottomHeight();
+    if (bottom_h > 0.0f)
+    {
+        ImGui::SetNextWindowPos(ImVec2(0.0f, static_cast<float>(m_window_h) - bottom_h), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(static_cast<float>(m_window_w), bottom_h), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.88f);
+        const ImGuiWindowFlags bar_flags =
+            ImGuiWindowFlags_NoDecoration |
+            ImGuiWindowFlags_NoMove |
+            ImGuiWindowFlags_NoSavedSettings |
+            ImGuiWindowFlags_NoScrollbar;
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 6.0f));
+        if (ImGui::Begin("##CanvasBottomBar", nullptr, bar_flags))
+        {
+            onViewerViewportBottomBar();
+        }
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+    }
+
+    const float hint_y = static_cast<float>(m_window_h) - bottom_h - 24.0f;
+    ImGui::GetForegroundDrawList()->AddText(
+        ImVec2(14.0f, hint_y),
+        IM_COL32(210, 220, 235, 165),
+        "MMB/RMB/Alt+LMB: Orbit | Shift+MMB/RMB: Pan | Scroll: Zoom | F: Frame | Q/W/E/R: Gizmo | F2: Debug Win | F3: Tree Win");
+}
+
+void ViewerAppBase::drawDebugContents()
+{
+    ImGui::TextColored(ImVec4(0.40f, 0.78f, 1.0f, 1.0f), "Debugging & Performance");
+    ImGui::SameLine();
+    ImGui::TextDisabled("(%s)", m_short_name.c_str());
+    ImGui::Separator();
 
     if (ImGui::CollapsingHeader("Performance", ImGuiTreeNodeFlags_DefaultOpen))
     {
         ImGui::Text("FPS: %.1f (%.2f ms/frame)", m_perf.getFps(), m_perf.getLastFrameMs());
         ImGui::Text("Min / Avg / Max: %.2f / %.2f / %.2f ms",
                     m_perf.getMinFrameMs(), m_perf.getAvgFrameMs(), m_perf.getMaxFrameMs());
-        ImGui::Text("CPU Stages: update %.2f ms | 3D %.2f ms | UI %.2f ms",
-                    m_perf.getUpdateMs(), m_perf.getSceneRenderMs(), m_perf.getUiRenderMs());
+        ImGui::Text("CPU: upd %.2f | 3D %.2f | HUD %.2f | Tools %.2f ms",
+                    m_perf.getUpdateMs(), m_perf.getSceneRenderMs(),
+                    m_perf.getUiRenderMs(), m_perf.getToolWindowsMs());
         ImGui::Text("Frames Rendered: %llu", static_cast<unsigned long long>(m_perf.getFrameCount()));
 
         float history[PerfTracker::kHistorySize];
@@ -516,19 +502,20 @@ void ViewerAppBase::drawDebugWindow()
                          0, nullptr, 0.0f, plot_max, ImVec2(-1.0f, 68.0f));
     }
 
-    if (ImGui::CollapsingHeader("Render & OpenGL", ImGuiTreeNodeFlags_DefaultOpen))
+    if (ImGui::CollapsingHeader("Windows & OpenGL", ImGuiTreeNodeFlags_DefaultOpen))
     {
         const RoxRender::Statistics& st = m_perf.getRenderStats();
-        ImGui::Text("Draw Calls: %u", st.draw_count);
-        ImGui::Text("Vertices Submitted: %u", st.verts_count);
-        ImGui::Text("Opaque Polygons: %u", st.opaque_poly_count);
-        ImGui::Text("Transparent Polygons: %u", st.transparent_poly_count);
+        ImGui::Text("Draw Calls: %u | Vertices: %u", st.draw_count, st.verts_count);
+        ImGui::Text("Opaque Polys: %u | Transp Polys: %u",
+                    st.opaque_poly_count, st.transparent_poly_count);
         ImGui::Separator();
-        ImGui::Text("Host Window: %ux%u", m_window_w, m_window_h);
-        ImGui::Text("Viewport FBO: %ux%u (%s)",
-                    m_viewport_fbo.getWidth(),
-                    m_viewport_fbo.getHeight(),
-                    m_viewport_fbo.isComplete() ? "COMPLETE" : "INCOMPLETE");
+        ImGui::Text("Win1 (Canvas): %ux%u (direct backbuffer)", m_window_w, m_window_h);
+        ImGui::Text("Win2 (Debug):  %ux%u (id=0x%llx)",
+                    m_debug_window.getWidth(), m_debug_window.getHeight(),
+                    static_cast<unsigned long long>(m_debug_window.getNativeHandle()));
+        ImGui::Text("Win3 (Tree):   %ux%u (id=0x%llx)",
+                    m_tree_window.getWidth(), m_tree_window.getHeight(),
+                    static_cast<unsigned long long>(m_tree_window.getNativeHandle()));
         ImGui::TextWrapped("GL Vendor: %s", m_imgui.getGlVendor().c_str());
         ImGui::TextWrapped("GL Renderer: %s", m_imgui.getGlRenderer().c_str());
         ImGui::TextWrapped("GL Version: %s", m_imgui.getGlVersion().c_str());
@@ -566,20 +553,15 @@ void ViewerAppBase::drawDebugWindow()
 
     if (ImGui::CollapsingHeader("Engine Log", ImGuiTreeNodeFlags_DefaultOpen))
         m_log_capture.drawImGuiConsole();
-
-    ImGui::End();
 }
 
-void ViewerAppBase::drawTreeWindow()
+void ViewerAppBase::drawTreeContents()
 {
-    if (!ImGui::Begin("Included Files & Scene Tree", &m_show_tree))
-    {
-        ImGui::End();
-        return;
-    }
-
+    ImGui::TextColored(ImVec4(0.45f, 0.92f, 0.62f, 1.0f), "Included Files & Scene Tree");
+    ImGui::SameLine();
+    ImGui::TextDisabled("(%s)", m_short_name.c_str());
+    ImGui::Separator();
     onViewerDrawTreePanel();
-    ImGui::End();
 }
 
 void ViewerAppBase::drawHelpModal()
@@ -600,6 +582,8 @@ void ViewerAppBase::drawHelpModal()
         ImGui::BulletText("Orientation Cube: Click/drag top-right gizmo cube");
         ImGui::BulletText("Gizmo Modes: Q (None), W (Translate), E (Rotate), R (Scale)");
         ImGui::BulletText("Camera Presets: 1 (Front), 3 (Right), 7 (Top), 0 (Iso), F (Frame)");
+        ImGui::BulletText("F2: Toggle Debugging & Performance Window");
+        ImGui::BulletText("F3: Toggle Included Files & Scene Tree Window");
         ImGui::BulletText("Space: Toggle playback / turntable spin");
         ImGui::BulletText("Esc: Exit application");
         ImGui::Separator();
@@ -636,10 +620,12 @@ void ViewerAppBase::onFree()
         return;
 
     m_freed = true;
+    m_deferred_actions.clear();
+    m_tree_window.destroy();
+    m_debug_window.destroy();
     onViewerFree();
     m_debug_draw.release();
     m_turntable_grid.release();
-    m_viewport_fbo.release();
     m_white_tex.unload();
     m_imgui.shutdown();
     m_log_capture.uninstall();
@@ -660,7 +646,7 @@ void ViewerAppBase::onMouseMove(int x, int y)
     }
     else if (m_drag_mode == DragMode::Pan)
     {
-        m_camera.pan(static_cast<float>(dx), static_cast<float>(dy), m_vp_screen_size.y);
+        m_camera.pan(static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(m_window_h));
     }
     else if (m_drag_mode == DragMode::PickCandidate)
     {
@@ -674,7 +660,7 @@ void ViewerAppBase::onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed)
 {
     m_imgui.onMouseButton(button, pressed);
 
-    const bool gizmo_active = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
+    const bool blocked = m_imgui.wantCaptureMouse() || GizmoHelper::isGizmoBlockingCanvas();
     const bool shift = m_imgui.isShiftDown();
     const bool alt = m_imgui.isAltDown();
 
@@ -684,7 +670,7 @@ void ViewerAppBase::onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed)
         m_press_y = m_mouse_y;
         m_dragged_since_press = false;
 
-        if (!m_viewport_hovered || gizmo_active)
+        if (blocked)
         {
             m_drag_mode = DragMode::None;
             return;
@@ -708,19 +694,16 @@ void ViewerAppBase::onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed)
         if (button == ::RoxInput::MOUSE_LEFT &&
             m_drag_mode == DragMode::PickCandidate &&
             !m_dragged_since_press &&
-            m_viewport_hovered &&
-            !gizmo_active &&
-            m_vp_screen_size.x > 1.0f &&
-            m_vp_screen_size.y > 1.0f)
+            !blocked &&
+            m_window_w > 1u &&
+            m_window_h > 1u)
         {
-            const float lx = static_cast<float>(m_mouse_x) - m_vp_screen_pos.x;
-            const float ly = static_cast<float>(m_mouse_y) - m_vp_screen_pos.y;
-            if (lx >= 0.0f && ly >= 0.0f && lx <= m_vp_screen_size.x && ly <= m_vp_screen_size.y)
-            {
-                const RoxMath::Ray ray = RoxScene::getCamera().screenToRay(
-                    lx, ly, m_vp_screen_size.x, m_vp_screen_size.y);
-                onViewerPick(ray);
-            }
+            const RoxMath::Ray ray = RoxScene::getCamera().screenToRay(
+                static_cast<float>(m_mouse_x),
+                static_cast<float>(m_mouse_y),
+                static_cast<float>(m_window_w),
+                static_cast<float>(m_window_h));
+            onViewerPick(ray);
         }
         m_drag_mode = DragMode::None;
     }
@@ -730,7 +713,7 @@ void ViewerAppBase::onMouseScroll(int dx, int dy)
 {
     m_imgui.onMouseScroll(dx, dy);
 
-    if (m_viewport_hovered && !ImGuizmo::IsUsing())
+    if (!m_imgui.wantCaptureMouse() && !GizmoHelper::isGizmoBlockingCanvas())
     {
 #ifdef _WIN32
         const float wheel = static_cast<float>(dy) * 0.5f;
@@ -753,7 +736,7 @@ void ViewerAppBase::onKeyDown(unsigned int key, bool pressed)
         return;
     }
 
-    if (ImGui::GetIO().WantTextInput)
+    if (m_imgui.wantTextInput())
         return;
 
     switch (key)
@@ -764,6 +747,20 @@ void ViewerAppBase::onKeyDown(unsigned int key, bool pressed)
     case ::RoxInput::KEY_E:     m_gizmo_op = GizmoOp::Rotate; break;
     case ::RoxInput::KEY_R:     m_gizmo_op = GizmoOp::Scale; break;
     case ::RoxInput::KEY_F:     onViewerFrameSelection(); break;
+    case ::RoxInput::KEY_F2:
+    {
+        const bool next = !m_debug_window.isVisible();
+        m_debug_window.setVisible(next);
+        if (next) m_debug_window.focus();
+        break;
+    }
+    case ::RoxInput::KEY_F3:
+    {
+        const bool next = !m_tree_window.isVisible();
+        m_tree_window.setVisible(next);
+        if (next) m_tree_window.focus();
+        break;
+    }
     case ::RoxInput::KEY_1:     m_camera.setPreset(CameraPreset::Front); break;
     case ::RoxInput::KEY_3:     m_camera.setPreset(CameraPreset::Right); break;
     case ::RoxInput::KEY_7:     m_camera.setPreset(CameraPreset::Top); break;

@@ -181,7 +181,7 @@ class RanTurntableApp : public RoxViewer::ViewerAppBase
 {
 public:
     explicit RanTurntableApp(const RoxViewer::ViewerLaunchConfig& cfg)
-        : RoxViewer::ViewerAppBase(cfg, "Rox Engine - RAN Animation Turntable (FHD)"),
+        : RoxViewer::ViewerAppBase(cfg, "Rox Engine - RAN Animation Turntable (FHD)", "RAN Turntable"),
           m_user_scale(1.0f, 1.0f, 1.0f),
           m_has_mesh(false),
           m_has_anim(false),
@@ -596,7 +596,7 @@ private:
 
     float onViewerViewportBottomHeight() const override
     {
-        return 62.0f;
+        return 70.0f;
     }
 
     void onViewerViewportBottomBar() override
@@ -792,7 +792,7 @@ private:
             }
             ImGui::SameLine();
             if (ImGui::Button("Reset Bone Overrides"))
-                resetBoneOverrides();
+                deferMainContextAction([this]() { resetBoneOverrides(); });
 
             if (m_has_mesh && m_selected_bone >= 0 && m_selected_bone < m_mesh.getBonesCount())
             {
@@ -973,12 +973,19 @@ private:
                     false,
                     false,
                     [this](const RoxViewer::FileEntry& entry, bool /*add_action*/) {
+                        const std::string path = entry.relative_path;
                         if (entry.kind == RoxViewer::FileKind::Ran)
-                            loadAnimFile(entry.relative_path);
+                        {
+                            deferMainContextAction([this, path]() {
+                                loadAnimFile(path);
+                            });
+                        }
                         else if (entry.kind == RoxViewer::FileKind::Rms)
                         {
-                            loadMeshFile(entry.relative_path);
-                            onViewerFrameSelection();
+                            deferMainContextAction([this, path]() {
+                                loadMeshFile(path);
+                                onViewerFrameSelection();
+                            });
                         }
                     });
             }

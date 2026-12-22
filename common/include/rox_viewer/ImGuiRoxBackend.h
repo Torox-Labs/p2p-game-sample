@@ -3,6 +3,8 @@
 #include <RoxInput/RoxInput.h>
 #include <string>
 
+struct ImGuiContext;
+
 namespace RoxViewer
 {
 
@@ -15,7 +17,7 @@ public:
     ImGuiRoxBackend(const ImGuiRoxBackend&) = delete;
     ImGuiRoxBackend& operator=(const ImGuiRoxBackend&) = delete;
 
-    bool init(unsigned int width, unsigned int height);
+    bool init(unsigned int width, unsigned int height, bool enable_guizmo = false);
     void shutdown();
 
     void newFrame(unsigned int dt_ms, unsigned int win_w, unsigned int win_h);
@@ -27,6 +29,13 @@ public:
     void onKey(unsigned int key, bool pressed);
     void onCharcode(unsigned int codepoint, bool pressed, bool autorepeat);
     void clearInputState();
+
+    bool wantCaptureMouse() const;
+    bool wantCaptureKeyboard() const;
+    bool wantTextInput() const;
+
+    ImGuiContext* getContext() const { return m_ctx; }
+    void makeCurrent() const;
 
     bool isInitialized() const { return m_initialized; }
     bool isShiftDown() const { return m_shift_l || m_shift_r; }
@@ -41,6 +50,8 @@ private:
     void applyStudioTheme();
     void updateModifierEvents();
 
+    ImGuiContext* m_ctx;
+    bool m_enable_guizmo;
     bool m_initialized;
     bool m_shift_l;
     bool m_shift_r;

@@ -12,6 +12,30 @@ namespace RoxViewer
 
 namespace
 {
+    class ScopedImGuiContext
+    {
+    public:
+        explicit ScopedImGuiContext(ImGuiContext* ctx)
+            : m_prev(ImGui::GetCurrentContext()),
+              m_active(ctx)
+        {
+            if (m_active)
+                ImGui::SetCurrentContext(m_active);
+        }
+
+        ~ScopedImGuiContext()
+        {
+            ImGui::SetCurrentContext(m_prev);
+        }
+
+        ScopedImGuiContext(const ScopedImGuiContext&) = delete;
+        ScopedImGuiContext& operator=(const ScopedImGuiContext&) = delete;
+
+    private:
+        ImGuiContext* m_prev;
+        ImGuiContext* m_active;
+    };
+
     ImGuiKey translateRoxKey(unsigned int key)
     {
         if (key >= ::RoxInput::KEY_A && key <= ::RoxInput::KEY_Z)
@@ -65,7 +89,9 @@ namespace
 } // namespace
 
 ImGuiRoxBackend::ImGuiRoxBackend()
-    : m_initialized(false),
+    : m_ctx(nullptr),
+      m_enable_guizmo(false),
+      m_initialized(false),
       m_shift_l(false),
       m_shift_r(false),
       m_ctrl_l(false),
@@ -80,46 +106,73 @@ ImGuiRoxBackend::~ImGuiRoxBackend()
     shutdown();
 }
 
-bool ImGuiRoxBackend::init(unsigned int width, unsigned int height)
+bool ImGuiRoxBackend::init(unsigned int width, unsigned int height, bool enable_guizmo)
 {
     if (m_initialized)
         return true;
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    m_ctx = ImGui::CreateContext();
+    m_enable_guizmo = enable_guizmo;
+    ImGui::SetCurrentContext(m_ctx);
 
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = nullptr;
     io.DisplaySize = ImVec2(static_cast<float>(std::max(1u, width)),
                             static_cast<float>(std::max(1u, height)));
     io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
-    io.BackendPlatformName = "rox_app_backend";
+    io.BackendPlatformName = "rox_native_window_backend";
 
     applyStudioTheme();
 
     if (!ImGui_ImplOpenGL3_Init("#version 330 core"))
     {
-        ImGui::DestroyContext();
+        ImGui::DestroyContext(m_ctx);
+        m_ctx = nullptr;
+        ImGui::SetCurrentContext(prev);
         return false;
     }
+
+    if (m_enable_guizmo)
+        ImGuizmo::SetImGuiContext(m_ctx);
 
     m_gl_vendor = safeGlString(GL_VENDOR);
     m_gl_renderer = safeGlString(GL_RENDERER);
     m_gl_version = safeGlString(GL_VERSION);
     m_initialized = true;
+
+    if (prev != nullptr)
+        ImGui::SetCurrentContext(prev);
+
     return true;
 }
 
 void ImGuiRoxBackend::shutdown()
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
 
+    ImGuiContext* prev = ImGui::GetCurrentContext();
+    ImGuiContext* doomed = m_ctx;
+
+    ImGui::SetCurrentContext(doomed);
     ImGui_ImplOpenGL3_Shutdown();
-    ImGui::DestroyContext();
+    ImGui::DestroyContext(doomed);
+
+    m_ctx = nullptr;
     m_initialized = false;
+    m_enable_guizmo = false;
+
+    ImGui::SetCurrentContext((prev != doomed) ? prev : nullptr);
+}
+
+void ImGuiRoxBackend::makeCurrent() const
+{
+    if (m_ctx)
+        ImGui::SetCurrentContext(m_ctx);
 }
 
 void ImGuiRoxBackend::applyStudioTheme()
@@ -165,7 +218,6 @@ void ImGuiRoxBackend::applyStudioTheme()
     c[ImGuiCol_CheckMark]            = ImVec4(0.32f, 0.72f, 0.98f, 1.00f);
     c[ImGuiCol_SliderGrab]           = ImVec4(0.28f, 0.60f, 0.88f, 1.00f);
     c[ImGuiCol_SliderGrabActive]     = ImVec4(0.38f, 0.74f, 1.00f, 1.00f);
-    c[ImGuiCol_DockingPreview]       = ImVec4(0.28f, 0.60f, 0.92f, 0.55f);
     c[ImGuiCol_PlotLines]            = ImVec4(0.35f, 0.82f, 0.96f, 1.00f);
     c[ImGuiCol_PlotLinesHovered]     = ImVec4(1.00f, 0.76f, 0.24f, 1.00f);
     c[ImGuiCol_SeparatorHovered]     = ImVec4(0.32f, 0.58f, 0.88f, 0.78f);
@@ -174,8 +226,10 @@ void ImGuiRoxBackend::applyStudioTheme()
 
 void ImGuiRoxBackend::newFrame(unsigned int dt_ms, unsigned int win_w, unsigned int win_h)
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
+
+    ImGui::SetCurrentContext(m_ctx);
 
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(std::max(1u, win_w)),
@@ -185,29 +239,35 @@ void ImGuiRoxBackend::newFrame(unsigned int dt_ms, unsigned int win_w, unsigned 
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
-    ImGuizmo::BeginFrame();
+    if (m_enable_guizmo)
+    {
+        ImGuizmo::SetImGuiContext(m_ctx);
+        ImGuizmo::BeginFrame();
+    }
 }
 
 void ImGuiRoxBackend::renderDrawData()
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
 
+    ImGui::SetCurrentContext(m_ctx);
     ImGui::Render();
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }
 
 void ImGuiRoxBackend::onMouseMove(int x, int y)
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
 
+    ScopedImGuiContext guard(m_ctx);
     ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
 }
 
 void ImGuiRoxBackend::onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed)
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
 
     // RoxInput::MOUSE_BOTTON is (LEFT=0, MIDDLE=1, RIGHT=2); ImGui is (LEFT=0, RIGHT=1, MIDDLE=2)
@@ -220,12 +280,15 @@ void ImGuiRoxBackend::onMouseButton(::RoxInput::MOUSE_BOTTON button, bool presse
     }
 
     if (imgui_button >= 0)
+    {
+        ScopedImGuiContext guard(m_ctx);
         ImGui::GetIO().AddMouseButtonEvent(imgui_button, pressed);
+    }
 }
 
 void ImGuiRoxBackend::onMouseScroll(int dx, int dy)
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
 
 #ifdef _WIN32
@@ -236,6 +299,7 @@ void ImGuiRoxBackend::onMouseScroll(int dx, int dy)
     const float sx = static_cast<float>(dx);
     const float sy = static_cast<float>(dy);
 #endif
+    ScopedImGuiContext guard(m_ctx);
     ImGui::GetIO().AddMouseWheelEvent(sx, sy);
 }
 
@@ -249,7 +313,7 @@ void ImGuiRoxBackend::updateModifierEvents()
 
 void ImGuiRoxBackend::onKey(unsigned int key, bool pressed)
 {
-    if (!m_initialized)
+    if (!m_initialized || !m_ctx)
         return;
 
     switch (key)
@@ -263,6 +327,7 @@ void ImGuiRoxBackend::onKey(unsigned int key, bool pressed)
     default: break;
     }
 
+    ScopedImGuiContext guard(m_ctx);
     updateModifierEvents();
 
     const ImGuiKey imgui_key = translateRoxKey(key);
@@ -273,11 +338,14 @@ void ImGuiRoxBackend::onKey(unsigned int key, bool pressed)
 void ImGuiRoxBackend::onCharcode(unsigned int codepoint, bool pressed, bool autorepeat)
 {
     (void)autorepeat;
-    if (!m_initialized || !pressed)
+    if (!m_initialized || !m_ctx || !pressed)
         return;
 
     if (codepoint >= 32 && codepoint != 127)
+    {
+        ScopedImGuiContext guard(m_ctx);
         ImGui::GetIO().AddInputCharacter(codepoint);
+    }
 }
 
 void ImGuiRoxBackend::clearInputState()
@@ -286,12 +354,40 @@ void ImGuiRoxBackend::clearInputState()
     m_ctrl_l = m_ctrl_r = false;
     m_alt_l = m_alt_r = false;
 
-    if (m_initialized)
+    if (m_initialized && m_ctx)
     {
+        ScopedImGuiContext guard(m_ctx);
         ImGuiIO& io = ImGui::GetIO();
         io.ClearInputKeys();
         io.ClearInputMouse();
     }
+}
+
+bool ImGuiRoxBackend::wantCaptureMouse() const
+{
+    if (!m_initialized || !m_ctx)
+        return false;
+
+    ScopedImGuiContext guard(m_ctx);
+    return ImGui::GetIO().WantCaptureMouse;
+}
+
+bool ImGuiRoxBackend::wantCaptureKeyboard() const
+{
+    if (!m_initialized || !m_ctx)
+        return false;
+
+    ScopedImGuiContext guard(m_ctx);
+    return ImGui::GetIO().WantCaptureKeyboard;
+}
+
+bool ImGuiRoxBackend::wantTextInput() const
+{
+    if (!m_initialized || !m_ctx)
+        return false;
+
+    ScopedImGuiContext guard(m_ctx);
+    return ImGui::GetIO().WantTextInput;
 }
 
 } // namespace RoxViewer

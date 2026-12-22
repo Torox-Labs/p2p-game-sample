@@ -18,12 +18,14 @@ PerfTracker::PerfTracker()
       m_update_ms(0.0f),
       m_scene_render_ms(0.0f),
       m_ui_render_ms(0.0f),
+      m_tool_windows_ms(0.0f),
       m_frame_count(0)
 {
     const TimePoint now = Clock::now();
     m_frame_start = now;
     m_after_update = now;
     m_after_scene = now;
+    m_after_main_ui = now;
 }
 
 void PerfTracker::beginFrame()
@@ -31,6 +33,7 @@ void PerfTracker::beginFrame()
     m_frame_start = Clock::now();
     m_after_update = m_frame_start;
     m_after_scene = m_frame_start;
+    m_after_main_ui = m_frame_start;
 }
 
 void PerfTracker::markUpdateEnd()
@@ -45,6 +48,12 @@ void PerfTracker::markSceneRenderEnd()
     m_scene_render_ms = std::chrono::duration<float, std::milli>(m_after_scene - m_after_update).count();
 }
 
+void PerfTracker::markMainUiEnd()
+{
+    m_after_main_ui = Clock::now();
+    m_ui_render_ms = std::chrono::duration<float, std::milli>(m_after_main_ui - m_after_scene).count();
+}
+
 void PerfTracker::snapshotRenderStats(const RoxRender::Statistics& stats)
 {
     m_render_stats = stats;
@@ -53,7 +62,7 @@ void PerfTracker::snapshotRenderStats(const RoxRender::Statistics& stats)
 void PerfTracker::endFrame(unsigned int dt_ms)
 {
     const TimePoint now = Clock::now();
-    m_ui_render_ms = std::chrono::duration<float, std::milli>(now - m_after_scene).count();
+    m_tool_windows_ms = std::chrono::duration<float, std::milli>(now - m_after_main_ui).count();
 
     const float cpu_ms = std::chrono::duration<float, std::milli>(now - m_frame_start).count();
     const float frame_ms = (dt_ms > 0) ? static_cast<float>(dt_ms) : cpu_ms;

@@ -1,7 +1,7 @@
 add_library(rox_viewer_common STATIC
     include/rox_viewer/ImGuiRoxBackend.h
+    include/rox_viewer/NativeToolWindow.h
     include/rox_viewer/OrbitCamera.h
-    include/rox_viewer/ViewportFbo.h
     include/rox_viewer/GizmoHelper.h
     include/rox_viewer/TurntableGrid.h
     include/rox_viewer/LogCapture.h
@@ -10,8 +10,8 @@ add_library(rox_viewer_common STATIC
     include/rox_viewer/ViewerAppBase.h
 
     src/ImGuiRoxBackend.cpp
+    src/NativeToolWindow.cpp
     src/OrbitCamera.cpp
-    src/ViewportFbo.cpp
     src/GizmoHelper.cpp
     src/TurntableGrid.cpp
     src/LogCapture.cpp

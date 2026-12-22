@@ -87,8 +87,9 @@ bool manipulateTransform(const RoxScene::RoxCamera& cam,
     std::memcpy(proj, cam.getProjMatrix()[0], sizeof(proj));
     composeMatrix(pos, rot, scale, model);
 
+    // Keep the fullscreen "gizmo" drawlist from ImGuizmo::BeginFrame() so IsHoveringWindow()
+    // yields cleanly to the menu bar, toolbar pill, and bottom timeline bar.
     ImGuizmo::SetOrthographic(false);
-    ImGuizmo::SetDrawlist();
     ImGuizmo::SetRect(vp_pos.x, vp_pos.y, vp_size.x, vp_size.y);
 
     float snap_arr[3] = { snap_val, snap_val, snap_val };
@@ -126,21 +127,32 @@ bool drawViewCube(OrbitCamera& orbit_cam,
 
     float view[16];
     float orig_view[16];
+    float proj[16];
     std::memcpy(view, cam.getViewMatrix()[0], sizeof(view));
     std::memcpy(orig_view, view, sizeof(orig_view));
+    std::memcpy(proj, cam.getProjMatrix()[0], sizeof(proj));
 
-    ImGuizmo::SetDrawlist();
+    RoxMath::Matrix4 id;
+    id.identity();
+    float identity_mat[16];
+    std::memcpy(identity_mat, id[0], sizeof(identity_mat));
+
     ImGuizmo::SetRect(vp_pos.x, vp_pos.y, vp_size.x, vp_size.y);
 
     const float cube_size = 110.0f;
-    const ImVec2 cube_pos(vp_pos.x + vp_size.x - cube_size - 12.0f, vp_pos.y + 12.0f);
+    const ImVec2 cube_pos(vp_pos.x + vp_size.x - cube_size - 14.0f, vp_pos.y + 34.0f);
 
+    // 9-arg overload guarantees right-handed OpenGL projection matrix is initialized even when GizmoOp::None
     ImGuizmo::ViewManipulate(
         view,
+        proj,
+        ImGuizmo::TRANSLATE,
+        ImGuizmo::LOCAL,
+        identity_mat,
         orbit_cam.getDistance(),
         cube_pos,
         ImVec2(cube_size, cube_size),
-        0x20101018);
+        0x28101218);
 
     float max_diff = 0.0f;
     for (int i = 0; i < 16; ++i)
@@ -153,6 +165,14 @@ bool drawViewCube(OrbitCamera& orbit_cam,
     }
 
     return false;
+}
+
+bool isGizmoBlockingCanvas()
+{
+    return ImGuizmo::IsOver() ||
+           ImGuizmo::IsUsing() ||
+           ImGuizmo::IsViewManipulateHovered() ||
+           ImGuizmo::IsUsingViewManipulate();
 }
 
 } // namespace GizmoHelper
