@@ -18,6 +18,7 @@ include(ViewerDeps)
 add_subdirectory(common)
 add_subdirectory(rms_turntable)
 add_subdirectory(ran_turntable)
+add_subdirectory(tps_shooter)
 
 option(P2P_BUILD_CUBE_TEST "Build legacy cube_test_cmake sample" ON)
 if(P2P_BUILD_CUBE_TEST)

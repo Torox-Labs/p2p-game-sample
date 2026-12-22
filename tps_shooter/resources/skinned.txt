@@ -1,0 +1,4 @@
+@pass "default"
+shader="skinned.rsh"
+zwrite=true
+depth_test=true
