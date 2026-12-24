@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <sstream>
 
@@ -145,6 +146,7 @@ void ViewerAppBase::onInit()
     RoxRender::setClearDepth(1.0f);
     RoxRender::DepthTest::enable(RoxRender::DepthTest::LESS);
 
+    namespace fs = std::filesystem;
     if (!m_config.resources_dir.empty())
     {
         m_resources_path = m_config.resources_dir;
@@ -155,10 +157,89 @@ void ViewerAppBase::onInit()
         m_resources_path = (app_path && app_path[0])
             ? (std::string(app_path) + "resources/")
             : "resources/";
+
+        if (!m_config.positional_args.empty())
+        {
+            std::error_code ec;
+            const fs::path arg0(m_config.positional_args[0]);
+            const bool exists_in_default_rel =
+                !arg0.is_absolute() && fs::exists(fs::path(m_resources_path) / arg0, ec);
+            ec.clear();
+            if (!exists_in_default_rel && fs::is_regular_file(arg0, ec))
+            {
+                ec.clear();
+                fs::path abs_arg0 = fs::weakly_canonical(arg0, ec);
+                if (ec)
+                {
+                    ec.clear();
+                    abs_arg0 = fs::absolute(arg0, ec);
+                }
+
+                std::error_code res_ec;
+                fs::path abs_default_res = fs::weakly_canonical(fs::path(m_resources_path), res_ec);
+                if (res_ec)
+                {
+                    res_ec.clear();
+                    abs_default_res = fs::absolute(fs::path(m_resources_path), res_ec);
+                }
+
+                bool inside_default = false;
+                if (!ec && !res_ec)
+                {
+                    std::error_code rel_ec;
+                    const fs::path rel = fs::relative(abs_arg0, abs_default_res, rel_ec);
+                    if (!rel_ec && !rel.empty())
+                    {
+                        const std::string rel_str = ResourceTree::normalizeRelPath(rel.generic_string());
+                        inside_default =
+                            !rel_str.empty() && rel_str != ".." && rel_str.rfind("../", 0) != 0;
+                    }
+                }
+
+                if (!ec && !inside_default && abs_arg0.has_parent_path())
+                    m_resources_path = abs_arg0.parent_path().string();
+            }
+        }
     }
 
     if (!m_resources_path.empty() && m_resources_path.back() != '/' && m_resources_path.back() != '\\')
         m_resources_path.push_back('/');
+
+    // Normalize positional args that point to existing files inside m_resources_path
+    if (!m_config.positional_args.empty())
+    {
+        std::error_code ec;
+        fs::path abs_res = fs::weakly_canonical(fs::path(m_resources_path), ec);
+        if (ec)
+        {
+            ec.clear();
+            abs_res = fs::absolute(fs::path(m_resources_path), ec);
+        }
+        if (!ec)
+        {
+            for (std::string& arg : m_config.positional_args)
+            {
+                std::error_code arg_ec;
+                const fs::path p(arg);
+                if (!fs::is_regular_file(p, arg_ec))
+                    continue;
+                fs::path abs_p = fs::weakly_canonical(p, arg_ec);
+                if (arg_ec)
+                {
+                    arg_ec.clear();
+                    abs_p = fs::absolute(p, arg_ec);
+                }
+                if (arg_ec)
+                    continue;
+                const fs::path rel = fs::relative(abs_p, abs_res, arg_ec);
+                if (arg_ec || rel.empty())
+                    continue;
+                const std::string rel_str = ResourceTree::normalizeRelPath(rel.generic_string());
+                if (rel_str != ".." && rel_str.rfind("../", 0) != 0)
+                    arg = rel_str;
+            }
+        }
+    }
 
     RoxResources::setResourcesPath(m_resources_path.c_str());
     rescanResources();
@@ -168,6 +249,10 @@ void ViewerAppBase::onInit()
 
     const unsigned char white_pixel[4] = { 255, 255, 255, 255 };
     m_white_tex.build(white_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
+    const unsigned char flat_normal_pixel[4] = { 128, 128, 255, 255 };
+    m_flat_normal_tex.build(flat_normal_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
+    const unsigned char black_pixel[4] = { 0, 0, 0, 255 };
+    m_black_tex.build(black_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
 
     RoxScene::RoxMesh::registerLoadFunction(RoxScene::RoxMesh::loadRms);
     RoxScene::RoxMaterial::highlightMissingTextures(m_highlight_missing_tex);
@@ -627,6 +712,8 @@ void ViewerAppBase::onFree()
     m_debug_draw.release();
     m_turntable_grid.release();
     m_white_tex.unload();
+    m_flat_normal_tex.unload();
+    m_black_tex.unload();
     m_imgui.shutdown();
     m_log_capture.uninstall();
 }

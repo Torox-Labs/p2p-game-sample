@@ -48,12 +48,14 @@ public:
 
     std::vector<FileEntry> findFilesByKind(FileKind kind) const;
     bool findFile(const std::string& relative_path, FileEntry& out_entry) const;
+    std::string resolveRelativePath(const std::string& parent_rel, const std::string& ref_rel) const;
 
     void drawResourceBrowser(const std::set<std::string>& active_files,
                              const char* filter_text,
                              bool allow_add_rms,
                              bool allow_add_ran,
-                             const ClickCallback& on_click) const;
+                             const ClickCallback& on_click,
+                             bool allow_click_shaders = false) const;
 
     static std::string formatBytes(uint64_t bytes);
     static FileKind classifyExtension(const std::string& ext_lower);
@@ -66,7 +68,8 @@ private:
                              const std::string& filter_lower,
                              bool allow_add_rms,
                              bool allow_add_ran,
-                             const ClickCallback& on_click) const;
+                             const ClickCallback& on_click,
+                             bool allow_click_shaders) const;
     bool folderMatchesFilter(const FolderNode& folder, const std::string& filter_lower) const;
 
     std::string m_root_dir;

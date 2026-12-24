@@ -74,6 +74,10 @@ protected:
     const ResourceTree& resourceTree() const { return m_resource_tree; }
     RoxScene::RoxTexture& whiteTexture() { return m_white_tex; }
     const RoxScene::RoxTexture& whiteTexture() const { return m_white_tex; }
+    RoxScene::RoxTexture& flatNormalTexture() { return m_flat_normal_tex; }
+    const RoxScene::RoxTexture& flatNormalTexture() const { return m_flat_normal_tex; }
+    RoxScene::RoxTexture& blackTexture() { return m_black_tex; }
+    const RoxScene::RoxTexture& blackTexture() const { return m_black_tex; }
     RoxRender::RoxDebugDraw& debugDraw() { return m_debug_draw; }
 
     float getTurntableAngleDeg() const { return m_turntable_angle_deg; }
@@ -143,6 +147,8 @@ private:
     PerfTracker m_perf;
     ResourceTree m_resource_tree;
     RoxScene::RoxTexture m_white_tex;
+    RoxScene::RoxTexture m_flat_normal_tex;
+    RoxScene::RoxTexture m_black_tex;
     RoxRender::RoxDebugDraw m_debug_draw;
 
     std::vector<std::function<void()>> m_deferred_actions;

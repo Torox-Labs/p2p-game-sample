@@ -3,6 +3,7 @@
 
 #include <RoxFormats/RoxAnim.h>
 #include <RoxFormats/RoxMesh.h>
+#include <RoxFormats/RoxTextParser.h>
 #include <RoxLogger/RoxLogger.h>
 #include <RoxMath/RoxConstants.h>
 #include <RoxRender/RoxRender.h>
@@ -11,6 +12,7 @@
 #include <RoxScene/RoxCamera.h>
 #include <RoxScene/RoxMaterial.h>
 #include <RoxScene/RoxMesh.h>
+#include <RoxScene/RoxShader.h>
 
 #include <algorithm>
 #include <cmath>
@@ -120,12 +122,19 @@ namespace
     struct MatRefInfo
     {
         std::string shader_file;
+        bool is_material_txt = false;
         std::vector<std::pair<std::string, std::string>> textures;
     };
 
-    std::vector<MatRefInfo> parseRmsMaterialRefs(const char* resource_name)
+    struct ParsedMaterialRefs
     {
-        std::vector<MatRefInfo> out;
+        std::vector<MatRefInfo> materials;
+        std::vector<int> group_mat_indices;
+    };
+
+    ParsedMaterialRefs parseRmsMaterialRefs(const char* resource_name)
+    {
+        ParsedMaterialRefs out;
         RoxMemory::RoxTmpBufferRef buf = RoxResources::readData(resource_name);
         if (!buf.getData() || buf.getSize() < 8)
         {
@@ -138,6 +147,18 @@ namespace
         {
             for (const RoxFormats::Rms::ChunkInfo& ci : rms.chunks)
             {
+                if (ci.type == RoxFormats::Rms::mesh_data)
+                {
+                    RoxFormats::RmsMeshChunk mc;
+                    if (mc.readHeader(ci.data, ci.size, static_cast<int>(rms.version)) && !mc.lods.empty())
+                    {
+                        out.group_mat_indices.clear();
+                        out.group_mat_indices.reserve(mc.lods[0].groups.size());
+                        for (const RoxFormats::RmsMeshChunk::Group& g : mc.lods[0].groups)
+                            out.group_mat_indices.push_back(static_cast<int>(g.material_idx));
+                    }
+                    continue;
+                }
                 if (ci.type != RoxFormats::Rms::materials)
                     continue;
                 RoxFormats::RmsMaterialChunk matc;
@@ -148,17 +169,73 @@ namespace
                     MatRefInfo mr;
                     for (const RoxFormats::RmsMaterialChunk::StringParam& sp : m.strings)
                     {
-                        if (sp.name == "rox_shader" || sp.name == "rox_material")
+                        if (sp.name == "rox_shader")
+                        {
                             mr.shader_file = sp.value;
+                            mr.is_material_txt = false;
+                        }
+                        else if (sp.name == "rox_material")
+                        {
+                            mr.shader_file = sp.value;
+                            mr.is_material_txt = true;
+                        }
                     }
                     for (const RoxFormats::RmsMaterialChunk::TextureInfo& ti : m.textures)
                         mr.textures.emplace_back(ti.semantics, ti.filename);
-                    out.push_back(std::move(mr));
+                    out.materials.push_back(std::move(mr));
                 }
             }
         }
         buf.free();
         return out;
+    }
+
+    std::string parseMaterialTxtShaderFile(const std::string& mat_txt_rel)
+    {
+        std::string shader_ref;
+        RoxMemory::RoxTmpBufferRef buf = RoxResources::readData(mat_txt_rel.c_str());
+        if (!buf.getData() || !buf.getSize())
+        {
+            buf.free();
+            return shader_ref;
+        }
+        RoxFormats::RTextParser parser;
+        parser.loadFromData(static_cast<const char*>(buf.getData()), buf.getSize());
+        buf.free();
+
+        for (int s = 0; s < parser.getSectionsCount(); ++s)
+        {
+            if (std::strcmp(parser.getSectionType(s), "@pass") != 0)
+                continue;
+            const char* val = parser.getSubsectionValue(s, "shader");
+            if (val && val[0])
+            {
+                shader_ref = val;
+                break;
+            }
+        }
+        return shader_ref;
+    }
+
+    std::string describePassShader(const RoxScene::RoxMaterial& mat,
+                                   const std::string& expected_file,
+                                   bool& out_valid)
+    {
+        out_valid = false;
+        const int pass_idx = mat.getPassIdx(RoxScene::RoxMaterial::default_pass);
+        if (pass_idx >= 0)
+        {
+            const RoxScene::RoxShader& sh = mat.getPass(pass_idx).getShader();
+            if (sh.internal().getSharedData().isValid())
+            {
+                out_valid = true;
+                const char* sname = sh.getName();
+                if (sname && sname[0])
+                    return sname;
+                return expected_file.empty() ? "<built-in>" : expected_file;
+            }
+        }
+        return expected_file.empty() ? "<none>" : expected_file;
     }
 
     bool endsWithInsensitive(const std::string& str, const std::string& suffix)
@@ -209,29 +286,202 @@ private:
         SelectedBone
     };
 
+    int getMatIdxForGroup(int group_idx) const
+    {
+        if (group_idx >= 0 && group_idx < static_cast<int>(m_group_mat_indices.size()))
+            return m_group_mat_indices[group_idx];
+        return group_idx;
+    }
+
+    std::string getExpectedShaderFileForGroup(int group_idx) const
+    {
+        const int mat_idx = getMatIdxForGroup(group_idx);
+        if (mat_idx >= 0 && mat_idx < static_cast<int>(m_mat_refs.size()))
+            return m_mat_refs[mat_idx].shader_file;
+        return std::string();
+    }
+
+    void collectActiveFiles(std::set<std::string>& out) const
+    {
+        if (!m_has_mesh)
+            return;
+        out.insert(m_mesh_name);
+        for (const MatRefInfo& mr : m_mat_refs)
+        {
+            if (!mr.shader_file.empty())
+            {
+                const std::string resolved_ref = resourceTree().resolveRelativePath(m_mesh_name, mr.shader_file);
+                out.insert(resolved_ref);
+                RoxViewer::FileEntry entry;
+                const bool is_txt = mr.is_material_txt ||
+                    (resourceTree().findFile(resolved_ref, entry) && entry.kind == RoxViewer::FileKind::MaterialTxt);
+                if (is_txt)
+                {
+                    const std::string nested_sh = parseMaterialTxtShaderFile(resolved_ref);
+                    if (!nested_sh.empty())
+                        out.insert(resourceTree().resolveRelativePath(resolved_ref, nested_sh));
+                }
+            }
+            for (const auto& tex : mr.textures)
+            {
+                if (!tex.second.empty())
+                    out.insert(resourceTree().resolveRelativePath(m_mesh_name, tex.second));
+            }
+        }
+    }
+
     void prepareMeshMaterials(RoxScene::RoxMesh& mesh)
     {
         for (int i = 0; i < mesh.getGroupsCount(); ++i)
         {
             const RoxScene::RoxMaterial& mat_ro = mesh.getMaterial(i);
-            const bool has_map_kd = mat_ro.getTextureIdx("map_Kd") >= 0;
-            const bool has_diffuse = mat_ro.getTextureIdx("diffuse") >= 0;
-            const char* sem = has_map_kd ? "map_Kd" : (has_diffuse ? "diffuse" : nullptr);
+            std::vector<std::pair<std::string, bool>> tex_status;
+            const int tex_count = mat_ro.getTexturesCount();
+            tex_status.reserve(tex_count);
+            for (int t = 0; t < tex_count; ++t)
+            {
+                const char* sem_c = mat_ro.getTextureSemantics(t);
+                if (!sem_c || !sem_c[0])
+                    continue;
+                const auto& tex = mat_ro.getTexture(t);
+                const bool valid = tex.isValid() && tex->getWidth() > 0;
+                tex_status.emplace_back(sem_c, valid);
+            }
 
             RoxScene::RoxMaterial& mat = mesh.modifyMaterial(i);
-            if (sem)
+            for (const auto& kv : tex_status)
             {
-                const auto& tex = mat_ro.getTexture(sem);
-                if (!tex.isValid() || tex->getWidth() == 0)
+                const std::string& sem = kv.first;
+                const bool valid_tex = kv.second;
+                if (sem == "map_Kd" || sem == "diffuse")
                 {
-                    mat.setTexture(sem, whiteTexture());
-                    if (mat.getParamIdx("use_tex") >= 0)
-                        mat.setParam("use_tex", 0.0f, 0.0f, 0.0f, 0.0f);
+                    if (valid_tex)
+                    {
+                        if (mat.getParamIdx("use_tex") >= 0)
+                            mat.setParam("use_tex", 1.0f, 0.0f, 0.0f, 0.0f);
+                    }
+                    else
+                    {
+                        mat.setTexture(sem.c_str(), whiteTexture());
+                        if (mat.getParamIdx("use_tex") >= 0)
+                            mat.setParam("use_tex", 0.0f, 0.0f, 0.0f, 0.0f);
+                    }
+                }
+                else if (!valid_tex)
+                {
+                    if (sem == "bump" || sem == "map_Bump")
+                        mat.setTexture(sem.c_str(), flatNormalTexture());
+                    else if (sem == "emissive" || sem == "map_Ke" || sem == "metallic" || sem == "map_Pm")
+                        mat.setTexture(sem.c_str(), blackTexture());
+                    else if (sem == "alpha" || sem == "map_d" || sem == "roughness" ||
+                             sem == "map_Ns" || sem == "specular" || sem == "map_Ks")
+                        mat.setTexture(sem.c_str(), whiteTexture());
                 }
             }
             if (mat.getParamIdx("highlight") >= 0)
                 mat.setParam("highlight", 0.0f, 0.0f, 0.0f, 0.0f);
         }
+    }
+
+    void applyShaderOrMaterialToMesh(const RoxViewer::FileEntry& entry)
+    {
+        if (!m_has_mesh || m_mesh.getGroupsCount() <= 0)
+            return;
+
+        const char* preserve_params[] = { "Kd", "Ks", "Ns", "Ke", "Pbr" };
+        if (entry.kind == RoxViewer::FileKind::Rsh)
+        {
+            RoxScene::RoxShader sh;
+            if (!sh.load(entry.relative_path.c_str()) || !sh.internal().getSharedData().isValid())
+            {
+                RoxLogger::log() << "[RAN] ERROR: Failed to load/compile shader '" << entry.relative_path << "'\n";
+                return;
+            }
+            for (int g = 0; g < m_mesh.getGroupsCount(); ++g)
+            {
+                const RoxScene::RoxMaterial& old_mat = m_mesh.getMaterial(g);
+                std::vector<std::pair<std::string, RoxScene::RoxTextureProxy>> saved_tex;
+                for (int t = 0; t < old_mat.getTexturesCount(); ++t)
+                {
+                    const char* sem = old_mat.getTextureSemantics(t);
+                    const auto& tex = old_mat.getTexture(t);
+                    if (sem && sem[0] && tex.isValid() && tex->getWidth() > 0)
+                        saved_tex.emplace_back(sem, tex);
+                }
+                std::vector<std::pair<std::string, RoxMath::Vector4>> saved_params;
+                for (const char* pname : preserve_params)
+                {
+                    const int pidx = old_mat.getParamIdx(pname);
+                    if (pidx >= 0 && old_mat.getParam(pidx).isValid())
+                        saved_params.emplace_back(pname, old_mat.getParam(pidx).get());
+                }
+
+                RoxScene::RoxMaterial& mat = m_mesh.modifyMaterial(g);
+                mat.getDefaultPass().setShader(sh);
+                for (const auto& st : saved_tex)
+                    mat.setTexture(st.first.c_str(), st.second);
+                for (const auto& sp : saved_params)
+                {
+                    if (mat.getParamIdx(sp.first.c_str()) >= 0)
+                        mat.setParam(sp.first.c_str(), sp.second);
+                }
+
+                const int mat_idx = getMatIdxForGroup(g);
+                if (mat_idx >= 0)
+                {
+                    if (mat_idx >= static_cast<int>(m_mat_refs.size()))
+                        m_mat_refs.resize(static_cast<size_t>(mat_idx) + 1);
+                    m_mat_refs[mat_idx].shader_file = entry.relative_path;
+                    m_mat_refs[mat_idx].is_material_txt = false;
+                }
+            }
+        }
+        else if (entry.kind == RoxViewer::FileKind::MaterialTxt)
+        {
+            RoxScene::RoxMaterial loaded_mat;
+            if (!loaded_mat.load(entry.relative_path.c_str()))
+            {
+                RoxLogger::log() << "[RAN] ERROR: Failed to load material '" << entry.relative_path << "'\n";
+                return;
+            }
+            for (int g = 0; g < m_mesh.getGroupsCount(); ++g)
+            {
+                const RoxScene::RoxMaterial& old_mat = m_mesh.getMaterial(g);
+                RoxScene::RoxMaterial new_mat = loaded_mat;
+                if (old_mat.getName() && old_mat.getName()[0])
+                    new_mat.setName(old_mat.getName());
+                for (int t = 0; t < old_mat.getTexturesCount(); ++t)
+                {
+                    const char* sem = old_mat.getTextureSemantics(t);
+                    const auto& tex = old_mat.getTexture(t);
+                    if (sem && sem[0] && tex.isValid() && tex->getWidth() > 0)
+                        new_mat.setTexture(sem, tex);
+                }
+                for (const char* pname : preserve_params)
+                {
+                    const int pidx = old_mat.getParamIdx(pname);
+                    if (pidx >= 0 && old_mat.getParam(pidx).isValid() && new_mat.getParamIdx(pname) >= 0)
+                        new_mat.setParam(pname, old_mat.getParam(pidx).get());
+                }
+                m_mesh.setMaterial(g, new_mat);
+
+                const int mat_idx = getMatIdxForGroup(g);
+                if (mat_idx >= 0)
+                {
+                    if (mat_idx >= static_cast<int>(m_mat_refs.size()))
+                        m_mat_refs.resize(static_cast<size_t>(mat_idx) + 1);
+                    m_mat_refs[mat_idx].shader_file = entry.relative_path;
+                    m_mat_refs[mat_idx].is_material_txt = true;
+                }
+            }
+        }
+        else
+        {
+            return;
+        }
+
+        prepareMeshMaterials(m_mesh);
+        RoxLogger::log() << "[RAN] Applied '" << entry.relative_path << "' to '" << m_mesh_name << "'\n";
     }
 
     void applyModelTransform()
@@ -264,6 +514,8 @@ private:
 
         m_mesh.unload();
         m_has_mesh = false;
+        m_mat_refs.clear();
+        m_group_mat_indices.clear();
         m_selected_bone = -1;
         m_bone_override_pos = RoxMath::Vector3::zero();
         m_bone_override_euler_deg = RoxMath::Vector3::zero();
@@ -276,7 +528,9 @@ private:
 
         m_mesh_name = resource_name;
         m_has_mesh = true;
-        m_mat_refs = parseRmsMaterialRefs(resource_name.c_str());
+        ParsedMaterialRefs parsed_refs = parseRmsMaterialRefs(resource_name.c_str());
+        m_mat_refs = std::move(parsed_refs.materials);
+        m_group_mat_indices = std::move(parsed_refs.group_mat_indices);
         prepareMeshMaterials(m_mesh);
         applyModelTransform();
 
@@ -877,19 +1131,7 @@ private:
     {
         std::set<std::string> active_files;
         if (m_has_mesh)
-        {
-            active_files.insert(m_mesh_name);
-            for (const MatRefInfo& mr : m_mat_refs)
-            {
-                if (!mr.shader_file.empty())
-                    active_files.insert(mr.shader_file);
-                for (const auto& tex : mr.textures)
-                {
-                    if (!tex.second.empty())
-                        active_files.insert(tex.second);
-                }
-            }
-        }
+            collectActiveFiles(active_files);
         if (m_has_anim)
             active_files.insert(m_anim_name);
 
@@ -907,10 +1149,18 @@ private:
                     {
                         ImGui::TextColored(ImVec4(0.86f, 0.60f, 0.96f, 1.0f),
                                            "[MAT] %s", mat.getName() ? mat.getName() : "default");
-                        if (g < static_cast<int>(m_mat_refs.size()) && !m_mat_refs[g].shader_file.empty())
+                        bool sh_valid = false;
+                        const std::string sh_name = describePassShader(
+                            mat, getExpectedShaderFileForGroup(g), sh_valid);
+                        if (sh_valid)
                         {
                             ImGui::TextColored(ImVec4(0.95f, 0.68f, 0.30f, 1.0f),
-                                               "[RSH] %s", m_mat_refs[g].shader_file.c_str());
+                                               "[RSH] %s", sh_name.c_str());
+                        }
+                        else
+                        {
+                            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f),
+                                               "[RSH] %s (MISSING / FAILED)", sh_name.c_str());
                         }
                         ImGui::TreePop();
                     }
@@ -987,7 +1237,15 @@ private:
                                 onViewerFrameSelection();
                             });
                         }
-                    });
+                        else if (entry.kind == RoxViewer::FileKind::Rsh ||
+                                 entry.kind == RoxViewer::FileKind::MaterialTxt)
+                        {
+                            deferMainContextAction([this, entry]() {
+                                applyShaderOrMaterialToMesh(entry);
+                            });
+                        }
+                    },
+                    true);
             }
             ImGui::EndChild();
         }
@@ -1003,6 +1261,7 @@ private:
     std::string m_mesh_name;
     std::string m_anim_name;
     std::vector<MatRefInfo> m_mat_refs;
+    std::vector<int> m_group_mat_indices;
     std::vector<RoxViewer::FileEntry> m_available_clips;
     RanFileSummary m_ran_summary;
 

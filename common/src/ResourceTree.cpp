@@ -190,6 +190,89 @@ bool ResourceTree::findFile(const std::string& relative_path, FileEntry& out_ent
     return false;
 }
 
+std::string ResourceTree::resolveRelativePath(const std::string& parent_rel, const std::string& ref_rel) const
+{
+    auto cleanPath = [](const std::string& raw) -> std::string {
+        std::string s = raw;
+        size_t start = 0;
+        while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start])))
+            ++start;
+        size_t end = s.size();
+        while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1])))
+            --end;
+        s = s.substr(start, end - start);
+        std::replace(s.begin(), s.end(), '\\', '/');
+
+        std::vector<std::string> segs;
+        size_t pos = 0;
+        while (pos < s.size())
+        {
+            while (pos < s.size() && s[pos] == '/')
+                ++pos;
+            if (pos >= s.size())
+                break;
+            size_t next = s.find('/', pos);
+            if (next == std::string::npos)
+                next = s.size();
+            const std::string seg = s.substr(pos, next - pos);
+            pos = next;
+            if (seg.empty() || seg == ".")
+                continue;
+            if (seg == "..")
+            {
+                if (!segs.empty())
+                    segs.pop_back();
+                continue;
+            }
+            segs.push_back(seg);
+        }
+
+        std::string out;
+        for (size_t i = 0; i < segs.size(); ++i)
+        {
+            if (i > 0)
+                out.push_back('/');
+            out.append(segs[i]);
+        }
+        return out;
+    };
+
+    const std::string ref = cleanPath(ref_rel);
+    if (ref.empty())
+        return std::string();
+
+    const std::string parent = cleanPath(parent_rel);
+    const size_t slash = parent.rfind('/');
+    const std::string parent_dir = (slash == std::string::npos) ? std::string() : parent.substr(0, slash + 1);
+
+    FileEntry found;
+    if (!parent_dir.empty())
+    {
+        const std::string rel_cand = cleanPath(parent_dir + ref);
+        if (!rel_cand.empty() && findFile(rel_cand, found))
+            return found.relative_path;
+    }
+
+    if (findFile(ref, found))
+        return found.relative_path;
+
+    std::string ancestor = parent_dir;
+    while (!ancestor.empty())
+    {
+        if (ancestor.back() == '/')
+            ancestor.pop_back();
+        const size_t a_slash = ancestor.rfind('/');
+        if (a_slash == std::string::npos)
+            break;
+        ancestor.resize(a_slash + 1);
+        const std::string anc_cand = cleanPath(ancestor + ref);
+        if (!anc_cand.empty() && findFile(anc_cand, found))
+            return found.relative_path;
+    }
+
+    return ref;
+}
+
 bool ResourceTree::folderMatchesFilter(const FolderNode& folder, const std::string& filter_lower) const
 {
     if (filter_lower.empty())
@@ -212,7 +295,8 @@ void ResourceTree::drawResourceBrowser(const std::set<std::string>& active_files
                                        const char* filter_text,
                                        bool allow_add_rms,
                                        bool allow_add_ran,
-                                       const ClickCallback& on_click) const
+                                       const ClickCallback& on_click,
+                                       bool allow_click_shaders) const
 {
     std::set<std::string> active_lower;
     for (const std::string& s : active_files)
@@ -226,7 +310,7 @@ void ResourceTree::drawResourceBrowser(const std::set<std::string>& active_files
         return;
     }
 
-    drawFolderRecursive(m_root, active_lower, filter_low, allow_add_rms, allow_add_ran, on_click);
+    drawFolderRecursive(m_root, active_lower, filter_low, allow_add_rms, allow_add_ran, on_click, allow_click_shaders);
 }
 
 void ResourceTree::drawFolderRecursive(const FolderNode& folder,
@@ -234,7 +318,8 @@ void ResourceTree::drawFolderRecursive(const FolderNode& folder,
                                        const std::string& filter_lower,
                                        bool allow_add_rms,
                                        bool allow_add_ran,
-                                       const ClickCallback& on_click) const
+                                       const ClickCallback& on_click,
+                                       bool allow_click_shaders) const
 {
     if (!folderMatchesFilter(folder, filter_lower))
         return;
@@ -245,7 +330,7 @@ void ResourceTree::drawFolderRecursive(const FolderNode& folder,
         return;
 
     for (const FolderNode& sub : folder.folders)
-        drawFolderRecursive(sub, active_files_lower, filter_lower, allow_add_rms, allow_add_ran, on_click);
+        drawFolderRecursive(sub, active_files_lower, filter_lower, allow_add_rms, allow_add_ran, on_click, allow_click_shaders);
 
     for (const FileEntry& f : folder.files)
     {
@@ -255,7 +340,9 @@ void ResourceTree::drawFolderRecursive(const FolderNode& folder,
         const bool is_active = active_files_lower.count(toLower(f.relative_path)) > 0;
         const bool can_add = (allow_add_rms && f.kind == FileKind::Rms) ||
                              (allow_add_ran && f.kind == FileKind::Ran);
-        const bool clickable = (f.kind == FileKind::Rms || f.kind == FileKind::Ran);
+        const bool is_shader_or_mat = (f.kind == FileKind::Rsh || f.kind == FileKind::MaterialTxt);
+        const bool clickable = (f.kind == FileKind::Rms || f.kind == FileKind::Ran) ||
+                               (allow_click_shaders && is_shader_or_mat);
 
         const char* tag = nullptr;
         ImVec4 tag_col;
@@ -303,7 +390,12 @@ void ResourceTree::drawFolderRecursive(const FolderNode& folder,
             if (is_active)
                 ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "Included on canvas");
             if (clickable)
-                ImGui::TextDisabled("Click to load%s", can_add ? " (+ to add)" : "");
+            {
+                if (allow_click_shaders && is_shader_or_mat)
+                    ImGui::TextDisabled("Click to apply shader/material to selected mesh");
+                else
+                    ImGui::TextDisabled("Click to load%s", can_add ? " (+ to add)" : "");
+            }
             ImGui::EndTooltip();
         }
 
