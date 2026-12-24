@@ -87,6 +87,10 @@ protected:
     const ViewerResourceProvider& resourceProvider() const { return m_resource_provider; }
     RoxScene::RoxTexture& whiteTexture() { return m_white_tex; }
     const RoxScene::RoxTexture& whiteTexture() const { return m_white_tex; }
+    RoxScene::RoxTexture& flatNormalTexture() { return m_flat_normal_tex; }
+    const RoxScene::RoxTexture& flatNormalTexture() const { return m_flat_normal_tex; }
+    RoxScene::RoxTexture& blackTexture() { return m_black_tex; }
+    const RoxScene::RoxTexture& blackTexture() const { return m_black_tex; }
     RoxRender::RoxDebugDraw& debugDraw() { return m_debug_draw; }
 
     void triggerImportDialog(ImportFilterMode filter = ImportFilterMode::AllRox,
@@ -168,6 +172,8 @@ private:
     ResourceTree m_resource_tree;
     ImGuiFileDialog m_file_dialog;
     RoxScene::RoxTexture m_white_tex;
+    RoxScene::RoxTexture m_flat_normal_tex;
+    RoxScene::RoxTexture m_black_tex;
     RoxRender::RoxDebugDraw m_debug_draw;
 
     std::vector<std::function<void()>> m_deferred_actions;

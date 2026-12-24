@@ -53,6 +53,7 @@ public:
 
     std::vector<FileEntry> findFilesByKind(FileKind kind) const;
     bool findFile(const std::string& relative_path, FileEntry& out_entry) const;
+    std::string resolveRelativePath(const std::string& parent_rel, const std::string& ref_rel) const;
 
     void drawResourceBrowser(const std::set<std::string>& active_files,
                              const char* filter_text,

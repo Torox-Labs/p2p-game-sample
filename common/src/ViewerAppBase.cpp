@@ -284,6 +284,7 @@ void ViewerAppBase::onInit()
     RoxRender::setClearDepth(1.0f);
     RoxRender::DepthTest::enable(RoxRender::DepthTest::LESS);
 
+    namespace fs = std::filesystem;
     if (!m_config.resources_dir.empty())
     {
         m_resources_path = m_config.resources_dir;
@@ -299,6 +300,43 @@ void ViewerAppBase::onInit()
     if (!m_resources_path.empty() && m_resources_path.back() != '/' && m_resources_path.back() != '\\')
         m_resources_path.push_back('/');
 
+    // Normalize positional args that point to existing files inside m_resources_path
+    // while leaving truly external paths untouched so importExternalPath() runs.
+    if (!m_config.positional_args.empty())
+    {
+        std::error_code ec;
+        fs::path abs_res = fs::weakly_canonical(fs::path(m_resources_path), ec);
+        if (ec)
+        {
+            ec.clear();
+            abs_res = fs::absolute(fs::path(m_resources_path), ec);
+        }
+        if (!ec)
+        {
+            for (std::string& arg : m_config.positional_args)
+            {
+                std::error_code arg_ec;
+                const fs::path p(arg);
+                if (!fs::is_regular_file(p, arg_ec))
+                    continue;
+                fs::path abs_p = fs::weakly_canonical(p, arg_ec);
+                if (arg_ec)
+                {
+                    arg_ec.clear();
+                    abs_p = fs::absolute(p, arg_ec);
+                }
+                if (arg_ec)
+                    continue;
+                const fs::path rel = fs::relative(abs_p, abs_res, arg_ec);
+                if (arg_ec || rel.empty())
+                    continue;
+                const std::string rel_str = ResourceTree::normalizeRelPath(rel.generic_string());
+                if (!rel_str.empty() && rel_str != ".." && rel_str.rfind("../", 0) != 0)
+                    arg = rel_str;
+            }
+        }
+    }
+
     m_last_import_dir = m_resources_path;
     m_resource_provider.setBaseFolder(m_resources_path);
     RoxResources::setResourcesProvider(&m_resource_provider);
@@ -309,6 +347,10 @@ void ViewerAppBase::onInit()
 
     const unsigned char white_pixel[4] = { 255, 255, 255, 255 };
     m_white_tex.build(white_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
+    const unsigned char flat_normal_pixel[4] = { 128, 128, 255, 255 };
+    m_flat_normal_tex.build(flat_normal_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
+    const unsigned char black_pixel[4] = { 0, 0, 0, 255 };
+    m_black_tex.build(black_pixel, 1, 1, RoxRender::RoxTexture::COLOR_RGBA);
 
     RoxScene::RoxMesh::registerLoadFunction(RoxScene::RoxMesh::loadRms);
     RoxScene::RoxMaterial::highlightMissingTextures(m_highlight_missing_tex);
@@ -834,6 +876,8 @@ void ViewerAppBase::onFree()
     m_debug_draw.release();
     m_turntable_grid.release();
     m_white_tex.unload();
+    m_flat_normal_tex.unload();
+    m_black_tex.unload();
     m_imgui.shutdown();
     m_log_capture.uninstall();
 }
