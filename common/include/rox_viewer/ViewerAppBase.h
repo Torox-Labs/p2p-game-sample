@@ -1,5 +1,7 @@
 #pragma once
 
+#include "AssetImporter.h"
+#include "FileDialog.h"
 #include "GizmoHelper.h"
 #include "ImGuiRoxBackend.h"
 #include "LogCapture.h"
@@ -8,6 +10,7 @@
 #include "PerfTracker.h"
 #include "ResourceTree.h"
 #include "TurntableGrid.h"
+#include "ViewerResourceProvider.h"
 
 #include <RoxApp/RoxApp.h>
 #include <RoxMath/RoxRay.h>
@@ -60,6 +63,14 @@ protected:
     virtual void onViewerDrawViewportToolbarExtras() {}
     virtual void onViewerTogglePlayback() { m_turntable_spin = !m_turntable_spin; }
     virtual void onViewerFrameSelection() { m_camera.reset(); }
+    virtual void onViewerAssetsImported(const ImportResult& result, bool add_mode)
+    {
+        (void)result;
+        (void)add_mode;
+    }
+    virtual void onViewerResourcesRescanned() {}
+    virtual void onViewerImportedCleared() {}
+    virtual bool supportsAddToStageImport() const { return false; }
     virtual const char* getViewerHelpText() const { return "3D Turntable Viewer"; }
 
     // Queue GPU / RoxScene resource mutations triggered from Window 2 or Window 3
@@ -72,9 +83,19 @@ protected:
     const OrbitCamera& camera() const { return m_camera; }
     ResourceTree& resourceTree() { return m_resource_tree; }
     const ResourceTree& resourceTree() const { return m_resource_tree; }
+    ViewerResourceProvider& resourceProvider() { return m_resource_provider; }
+    const ViewerResourceProvider& resourceProvider() const { return m_resource_provider; }
     RoxScene::RoxTexture& whiteTexture() { return m_white_tex; }
     const RoxScene::RoxTexture& whiteTexture() const { return m_white_tex; }
     RoxRender::RoxDebugDraw& debugDraw() { return m_debug_draw; }
+
+    void triggerImportDialog(ImportFilterMode filter = ImportFilterMode::AllRox,
+                             bool add_mode = false,
+                             bool force_in_app_browser = false);
+    bool importExternalPath(const std::string& path, bool add_mode = false);
+    void clearImportedAssets();
+    void showStatusToast(const std::string& msg, bool is_error = false, float duration_sec = 5.0f);
+    bool isExternalDiskFile(const std::string& path) const;
 
     float getTurntableAngleDeg() const { return m_turntable_angle_deg; }
     void setTurntableAngleDeg(float deg) { m_turntable_angle_deg = deg; }
@@ -128,11 +149,13 @@ private:
     void drawTreeContents();
     void drawHelpModal();
     void arrangeWindows();
+    void importSelectedPaths(const std::vector<std::string>& paths, bool add_mode);
 
     ViewerLaunchConfig m_config;
     std::string m_base_title;
     std::string m_short_name;
     std::string m_resources_path;
+    std::string m_last_import_dir;
 
     ImGuiRoxBackend m_imgui;
     NativeToolWindow m_debug_window;
@@ -141,11 +164,17 @@ private:
     TurntableGrid m_turntable_grid;
     LogCapture m_log_capture;
     PerfTracker m_perf;
+    ViewerResourceProvider m_resource_provider;
     ResourceTree m_resource_tree;
+    ImGuiFileDialog m_file_dialog;
     RoxScene::RoxTexture m_white_tex;
     RoxRender::RoxDebugDraw m_debug_draw;
 
     std::vector<std::function<void()>> m_deferred_actions;
+
+    std::string m_toast_message;
+    bool m_toast_is_error;
+    float m_toast_timer_sec;
 
     unsigned int m_window_w;
     unsigned int m_window_h;

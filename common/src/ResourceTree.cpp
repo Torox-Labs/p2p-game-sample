@@ -151,26 +151,99 @@ void ResourceTree::scanFolder(const std::string& abs_dir, const std::string& rel
         }
     }
 
+    sortFolderRecursive(out_node);
+}
+
+void ResourceTree::sortFolderRecursive(FolderNode& node)
+{
     auto ci_less = [](const std::string& a, const std::string& b) {
         return toLower(a) < toLower(b);
     };
 
-    std::sort(out_node.folders.begin(), out_node.folders.end(),
+    std::sort(node.folders.begin(), node.folders.end(),
         [&](const FolderNode& a, const FolderNode& b) { return ci_less(a.name, b.name); });
-    std::sort(out_node.files.begin(), out_node.files.end(),
+    std::sort(node.files.begin(), node.files.end(),
         [&](const FileEntry& a, const FileEntry& b) {
             if (a.kind != b.kind)
                 return static_cast<int>(a.kind) < static_cast<int>(b.kind);
             return ci_less(a.name, b.name);
         });
+
+    for (FolderNode& sub : node.folders)
+        sortFolderRecursive(sub);
+}
+
+void ResourceTree::setImportedFiles(const std::vector<FileEntry>& imported_files)
+{
+    m_imported_files = imported_files;
+    m_imported_root = FolderNode();
+    m_imported_root.name = "imported";
+    m_imported_root.relative_path = "imported";
+
+    for (const FileEntry& raw : m_imported_files)
+    {
+        FileEntry entry = raw;
+        entry.is_imported = true;
+        entry.relative_path = normalizeRelPath(entry.relative_path);
+
+        std::string sub_path = entry.relative_path;
+        if (toLower(sub_path).rfind("imported/", 0) == 0)
+            sub_path = sub_path.substr(9);
+
+        FolderNode* cur = &m_imported_root;
+        size_t pos = 0;
+        std::string rel_acc = "imported";
+        for (;;)
+        {
+            const size_t slash = sub_path.find('/', pos);
+            if (slash == std::string::npos)
+                break;
+
+            const std::string seg = sub_path.substr(pos, slash - pos);
+            pos = slash + 1;
+            if (seg.empty())
+                continue;
+
+            rel_acc += "/" + seg;
+            FolderNode* next = nullptr;
+            for (FolderNode& child : cur->folders)
+            {
+                if (toLower(child.name) == toLower(seg))
+                {
+                    next = &child;
+                    break;
+                }
+            }
+            if (!next)
+            {
+                FolderNode child;
+                child.name = seg;
+                child.relative_path = rel_acc;
+                cur->folders.push_back(std::move(child));
+                next = &cur->folders.back();
+            }
+            cur = next;
+        }
+
+        cur->files.push_back(std::move(entry));
+    }
+
+    sortFolderRecursive(m_imported_root);
 }
 
 std::vector<FileEntry> ResourceTree::findFilesByKind(FileKind kind) const
 {
     std::vector<FileEntry> result;
+    std::set<std::string> seen;
+
+    for (const FileEntry& f : m_imported_files)
+    {
+        if (f.kind == kind && seen.insert(toLower(normalizeRelPath(f.relative_path))).second)
+            result.push_back(f);
+    }
     for (const FileEntry& f : m_all_files)
     {
-        if (f.kind == kind)
+        if (f.kind == kind && seen.insert(toLower(normalizeRelPath(f.relative_path))).second)
             result.push_back(f);
     }
     return result;
@@ -179,9 +252,17 @@ std::vector<FileEntry> ResourceTree::findFilesByKind(FileKind kind) const
 bool ResourceTree::findFile(const std::string& relative_path, FileEntry& out_entry) const
 {
     const std::string target_low = toLower(normalizeRelPath(relative_path));
+    for (const FileEntry& f : m_imported_files)
+    {
+        if (toLower(normalizeRelPath(f.relative_path)) == target_low)
+        {
+            out_entry = f;
+            return true;
+        }
+    }
     for (const FileEntry& f : m_all_files)
     {
-        if (toLower(f.relative_path) == target_low)
+        if (toLower(normalizeRelPath(f.relative_path)) == target_low)
         {
             out_entry = f;
             return true;
@@ -212,7 +293,8 @@ void ResourceTree::drawResourceBrowser(const std::set<std::string>& active_files
                                        const char* filter_text,
                                        bool allow_add_rms,
                                        bool allow_add_ran,
-                                       const ClickCallback& on_click) const
+                                       const ClickCallback& on_click,
+                                       bool allow_apply_rsh) const
 {
     std::set<std::string> active_lower;
     for (const std::string& s : active_files)
@@ -220,13 +302,23 @@ void ResourceTree::drawResourceBrowser(const std::set<std::string>& active_files
 
     const std::string filter_low = filter_text ? toLower(filter_text) : std::string();
 
-    if (m_all_files.empty())
+    if (m_imported_files.empty() && m_all_files.empty())
     {
         ImGui::TextDisabled("No files found in: %s", m_root_dir.c_str());
         return;
     }
 
-    drawFolderRecursive(m_root, active_lower, filter_low, allow_add_rms, allow_add_ran, on_click);
+    if (!m_imported_files.empty())
+    {
+        drawFolderRecursive(
+            m_imported_root, active_lower, filter_low, allow_add_rms, allow_add_ran, allow_apply_rsh, true, on_click);
+    }
+
+    if (!m_all_files.empty())
+    {
+        drawFolderRecursive(
+            m_root, active_lower, filter_low, allow_add_rms, allow_add_ran, allow_apply_rsh, false, on_click);
+    }
 }
 
 void ResourceTree::drawFolderRecursive(const FolderNode& folder,
@@ -234,28 +326,37 @@ void ResourceTree::drawFolderRecursive(const FolderNode& folder,
                                        const std::string& filter_lower,
                                        bool allow_add_rms,
                                        bool allow_add_ran,
+                                       bool allow_apply_rsh,
+                                       bool is_imported_root,
                                        const ClickCallback& on_click) const
 {
     if (!folderMatchesFilter(folder, filter_lower))
         return;
 
     const ImGuiTreeNodeFlags dir_flags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
-    const bool open = ImGui::TreeNodeEx(folder.name.c_str(), dir_flags, "%s/", folder.name.c_str());
+    if (is_imported_root)
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.88f, 1.0f, 1.0f));
+    const std::string node_id = (is_imported_root ? "imp:" : "res:") + folder.relative_path + "/" + folder.name;
+    const bool open = ImGui::TreeNodeEx(
+        node_id.c_str(), dir_flags, is_imported_root ? "%s/ (in-session)" : "%s/", folder.name.c_str());
+    if (is_imported_root)
+        ImGui::PopStyleColor();
     if (!open)
         return;
 
     for (const FolderNode& sub : folder.folders)
-        drawFolderRecursive(sub, active_files_lower, filter_lower, allow_add_rms, allow_add_ran, on_click);
+        drawFolderRecursive(sub, active_files_lower, filter_lower, allow_add_rms, allow_add_ran, allow_apply_rsh, false, on_click);
 
     for (const FileEntry& f : folder.files)
     {
         if (!filter_lower.empty() && toLower(f.relative_path).find(filter_lower) == std::string::npos)
             continue;
 
-        const bool is_active = active_files_lower.count(toLower(f.relative_path)) > 0;
+        const bool is_active = active_files_lower.count(toLower(normalizeRelPath(f.relative_path))) > 0;
         const bool can_add = (allow_add_rms && f.kind == FileKind::Rms) ||
                              (allow_add_ran && f.kind == FileKind::Ran);
-        const bool clickable = (f.kind == FileKind::Rms || f.kind == FileKind::Ran);
+        const bool clickable = (f.kind == FileKind::Rms || f.kind == FileKind::Ran ||
+                                (allow_apply_rsh && f.kind == FileKind::Rsh));
 
         const char* tag = nullptr;
         ImVec4 tag_col;
@@ -300,11 +401,27 @@ void ResourceTree::drawFolderRecursive(const FolderNode& folder,
             ImGui::BeginTooltip();
             ImGui::Text("Path: %s", f.relative_path.c_str());
             ImGui::Text("Size: %s", size_str.c_str());
+            if (f.is_imported)
+            {
+                ImGui::TextColored(ImVec4(0.45f, 0.88f, 1.0f, 1.0f),
+                                   f.auto_imported ? "Auto-imported companion (in-session)" : "Imported (in-session)");
+            }
             if (is_active)
                 ImGui::TextColored(ImVec4(0.35f, 0.95f, 0.55f, 1.0f), "Included on canvas");
             if (clickable)
-                ImGui::TextDisabled("Click to load%s", can_add ? " (+ to add)" : "");
+            {
+                if (f.kind == FileKind::Rsh)
+                    ImGui::TextDisabled("Click to apply shader");
+                else
+                    ImGui::TextDisabled("Click to load%s", can_add ? " (+ to add)" : "");
+            }
             ImGui::EndTooltip();
+        }
+
+        if (f.auto_imported)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("[auto]");
         }
 
         if (is_active)

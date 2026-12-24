@@ -11,10 +11,12 @@
 #include <RoxScene/RoxCamera.h>
 #include <RoxScene/RoxMaterial.h>
 #include <RoxScene/RoxMesh.h>
+#include <RoxScene/RoxShader.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <imgui.h>
 #include <set>
 #include <string>
@@ -194,10 +196,12 @@ public:
           m_show_skeleton(true),
           m_skeleton_xray(true),
           m_selected_bone(-1),
+          m_selected_group(-1),
           m_gizmo_target(GizmoTarget::Model),
           m_bone_additive(true),
           m_bone_override_pos(0.0f, 0.0f, 0.0f),
-          m_bone_override_euler_deg(0.0f, 0.0f, 0.0f)
+          m_bone_override_euler_deg(0.0f, 0.0f, 0.0f),
+          m_has_last_mesh_import(false)
     {
         std::memset(m_filter, 0, sizeof(m_filter));
     }
@@ -208,6 +212,49 @@ private:
         Model,
         SelectedBone
     };
+
+    void refreshAvailableClips()
+    {
+        m_available_clips = resourceTree().findFilesByKind(RoxViewer::FileKind::Ran);
+    }
+
+    void refreshAppliedShaders()
+    {
+        const int gcount = m_has_mesh ? m_mesh.getGroupsCount() : 0;
+        m_applied_shaders.assign(std::max(0, gcount), std::string());
+        for (int g = 0; g < gcount; ++g)
+        {
+            const RoxScene::RoxMaterial& mat = m_mesh.getMaterial(g);
+            const int pidx = mat.getPassIdx(RoxScene::RoxMaterial::default_pass);
+            if (pidx >= 0)
+            {
+                const char* sname = mat.getPass(pidx).getShader().getName();
+                if (sname && sname[0])
+                {
+                    m_applied_shaders[g] = sname;
+                    continue;
+                }
+            }
+            if (g < static_cast<int>(m_mat_refs.size()) && !m_mat_refs[g].shader_file.empty())
+                m_applied_shaders[g] = m_mat_refs[g].shader_file;
+        }
+    }
+
+    std::filesystem::path resolveSourceDirForResource(const std::string& resource_name,
+                                                      const RoxViewer::ImportResult* import_res) const
+    {
+        if (import_res)
+        {
+            if (import_res->primary_kind == RoxViewer::FileKind::Rms && !import_res->primary_abs_path.empty())
+                return std::filesystem::u8path(import_res->primary_abs_path).parent_path();
+            if (!import_res->paired_rms_abs_path.empty())
+                return std::filesystem::u8path(import_res->paired_rms_abs_path).parent_path();
+        }
+        const std::string abs_str = resourceProvider().resolveAbsPath(resource_name);
+        if (!abs_str.empty())
+            return std::filesystem::u8path(abs_str).parent_path();
+        return {};
+    }
 
     void prepareMeshMaterials(RoxScene::RoxMesh& mesh)
     {
@@ -257,7 +304,7 @@ private:
         m_anim.setWeight(m_anim_weight);
     }
 
-    bool loadMeshFile(const std::string& resource_name)
+    bool loadMeshFile(const std::string& resource_name, const RoxViewer::ImportResult* import_res = nullptr)
     {
         if (resource_name.empty())
             return false;
@@ -265,19 +312,43 @@ private:
         m_mesh.unload();
         m_has_mesh = false;
         m_selected_bone = -1;
+        m_selected_group = -1;
         m_bone_override_pos = RoxMath::Vector3::zero();
         m_bone_override_euler_deg = RoxMath::Vector3::zero();
+        m_applied_shaders.clear();
 
-        if (!m_mesh.load(resource_name.c_str()))
+        const std::filesystem::path load_dir = resolveSourceDirForResource(resource_name, import_res);
+        bool loaded_ok = false;
+        {
+            RoxViewer::ViewerResourceProvider::ScopedLoadDir scoped_dir(resourceProvider(), load_dir);
+            loaded_ok = m_mesh.load(resource_name.c_str());
+        }
+        if (!loaded_ok)
         {
             RoxLogger::log() << "[RAN] ERROR: Failed to load rig mesh '" << resource_name << "'\n";
+            showStatusToast("Failed to load mesh: " + resource_name, true);
             return false;
         }
 
         m_mesh_name = resource_name;
         m_has_mesh = true;
+
+        if (import_res)
+        {
+            RoxViewer::ViewerResourceProvider::ScopedLoadDir scoped_dir(resourceProvider(), load_dir);
+            RoxViewer::AssetImporter::applyImportedMaterialOverrides(
+                m_mesh, *import_res, whiteTexture(), resourceProvider());
+            m_last_mesh_import = *import_res;
+            m_has_last_mesh_import = true;
+        }
+        else if (!resourceProvider().isVirtualPath(resource_name))
+        {
+            m_has_last_mesh_import = false;
+        }
+
         m_mat_refs = parseRmsMaterialRefs(resource_name.c_str());
         prepareMeshMaterials(m_mesh);
+        refreshAppliedShaders();
         applyModelTransform();
 
         if (m_mesh.getBonesCount() > 0)
@@ -299,6 +370,37 @@ private:
         return true;
     }
 
+    bool applyShaderToActiveMesh(const std::string& rsh_resource, bool all_groups, bool force_reload)
+    {
+        if (!m_has_mesh)
+        {
+            showStatusToast("Load a .rms mesh before applying a shader", true);
+            return false;
+        }
+
+        const int target_group = all_groups ? -1 : m_selected_group;
+        std::string err;
+        const bool ok = RoxViewer::AssetImporter::applyShaderToMesh(
+            m_mesh, rsh_resource, target_group, whiteTexture(), force_reload, &err);
+        if (!ok)
+        {
+            RoxLogger::log() << "[RAN] ERROR: Shader apply failed (" << rsh_resource << "): " << err << "\n";
+            showStatusToast("Shader error (" + rsh_resource + "): " + err, true, 6.0f);
+            return false;
+        }
+
+        refreshAppliedShaders();
+        m_mesh.update(0);
+
+        const std::string scope = (target_group < 0)
+            ? "all groups"
+            : ("group #" + std::to_string(target_group));
+        RoxLogger::log() << "[RAN] Applied shader '" << rsh_resource << "' to " << scope
+                         << " of '" << m_mesh_name << "'\n";
+        showStatusToast("Applied shader " + rsh_resource + " (" + scope + ")", false, 4.0f);
+        return true;
+    }
+
     bool loadAnimFile(const std::string& resource_name)
     {
         if (resource_name.empty())
@@ -308,6 +410,7 @@ private:
         if (!next_anim.load(resource_name.c_str()))
         {
             RoxLogger::log() << "[RAN] ERROR: Failed to load animation '" << resource_name << "'\n";
+            showStatusToast("Failed to load animation: " + resource_name, true);
             return false;
         }
 
@@ -343,7 +446,9 @@ private:
         const unsigned int saved_time = m_anim_time_ms;
         const int saved_bone = m_selected_bone;
         const std::string saved_name = m_mesh_name;
-        if (loadMeshFile(saved_name))
+        const RoxViewer::ImportResult saved_import = m_last_mesh_import;
+        const bool saved_has_import = m_has_last_mesh_import;
+        if (loadMeshFile(saved_name, saved_has_import ? &saved_import : nullptr))
         {
             m_anim_time_ms = saved_time;
             m_selected_bone = (saved_bone >= 0 && saved_bone < m_mesh.getBonesCount()) ? saved_bone : -1;
@@ -371,39 +476,111 @@ private:
         m_mesh.update(0);
     }
 
+    void onViewerResourcesRescanned() override
+    {
+        refreshAvailableClips();
+    }
+
+    void onViewerAssetsImported(const RoxViewer::ImportResult& res, bool /*add_mode*/) override
+    {
+        refreshAvailableClips();
+        if (res.primary_kind == RoxViewer::FileKind::Rms)
+        {
+            if (loadMeshFile(res.primary_virtual_path, &res))
+            {
+                if (!res.imported_anims.empty())
+                    loadAnimFile(res.imported_anims.front());
+                onViewerFrameSelection();
+            }
+        }
+        else if (res.primary_kind == RoxViewer::FileKind::Rsh)
+        {
+            applyShaderToActiveMesh(res.primary_virtual_path, m_selected_group < 0, res.primary_reloaded);
+        }
+        else if (res.primary_kind == RoxViewer::FileKind::Ran)
+        {
+            std::set<std::string> anim_bones;
+            RoxViewer::AssetImporter::extractRanBones(std::filesystem::u8path(res.primary_abs_path), anim_bones);
+            const size_t current_matches = m_has_mesh
+                ? RoxViewer::AssetImporter::countMatchedBones(anim_bones, m_mesh)
+                : 0;
+
+            if (!res.paired_rms_virtual_path.empty() &&
+                (!m_has_mesh || res.paired_rms_matched_bones > current_matches))
+            {
+                if (loadMeshFile(res.paired_rms_virtual_path, &res))
+                    onViewerFrameSelection();
+            }
+            loadAnimFile(res.primary_virtual_path);
+        }
+    }
+
     void onViewerInit() override
     {
         camera().setDefaults(RoxMath::Vector3(0.0f, 1.05f, 0.0f), 0.55f, 0.24f, 4.4f);
         setTurntableSpinning(true);
         setTurntableSpeedDeg(18.0f);
 
-        m_available_clips = resourceTree().findFilesByKind(RoxViewer::FileKind::Ran);
+        refreshAvailableClips();
 
-        std::string req_rms;
-        std::string req_ran;
+        std::vector<std::string> req_rms;
+        std::vector<std::string> req_rsh;
+        std::vector<std::string> req_ran;
         for (const std::string& arg : getLaunchConfig().positional_args)
         {
             if (endsWithInsensitive(arg, ".rms"))
-                req_rms = arg;
+                req_rms.push_back(arg);
+            else if (endsWithInsensitive(arg, ".rsh"))
+                req_rsh.push_back(arg);
             else if (endsWithInsensitive(arg, ".ran"))
-                req_ran = arg;
+                req_ran.push_back(arg);
         }
 
         if (!req_rms.empty())
-            loadMeshFile(req_rms);
-        else if (!loadMeshFile("demo_bot.rms"))
         {
-            const auto rms_files = resourceTree().findFilesByKind(RoxViewer::FileKind::Rms);
-            if (!rms_files.empty())
-                loadMeshFile(rms_files.front().relative_path);
+            const std::string& rms_arg = req_rms.back();
+            if (isExternalDiskFile(rms_arg))
+                importExternalPath(rms_arg, false);
+            else
+                loadMeshFile(rms_arg);
         }
 
-        if (!req_ran.empty())
-            loadAnimFile(req_ran);
-        else if (!loadAnimFile("demo_bot_idle.ran"))
+        // If no explicit .rms was given, import/load .ran first so paired external .rms auto-loads
+        for (const std::string& ran_arg : req_ran)
         {
-            if (!m_available_clips.empty())
-                loadAnimFile(m_available_clips.front().relative_path);
+            if (isExternalDiskFile(ran_arg))
+                importExternalPath(ran_arg, false);
+            else
+                loadAnimFile(ran_arg);
+        }
+
+        if (!m_has_mesh)
+        {
+            if (!loadMeshFile("demo_bot.rms"))
+            {
+                const auto rms_files = resourceTree().findFilesByKind(RoxViewer::FileKind::Rms);
+                if (!rms_files.empty())
+                    loadMeshFile(rms_files.front().relative_path);
+            }
+        }
+
+        for (const std::string& rsh_arg : req_rsh)
+        {
+            if (isExternalDiskFile(rsh_arg))
+                importExternalPath(rsh_arg, false);
+            else
+                applyShaderToActiveMesh(rsh_arg, true, false);
+        }
+
+        const bool static_cli_mesh = !req_rms.empty() && m_has_mesh && m_mesh.getBonesCount() == 0;
+        if (!m_has_anim && !static_cli_mesh)
+        {
+            if (!loadAnimFile("demo_bot_idle.ran"))
+            {
+                refreshAvailableClips();
+                if (!m_available_clips.empty())
+                    loadAnimFile(m_available_clips.front().relative_path);
+            }
         }
 
         onViewerFrameSelection();
@@ -793,6 +970,19 @@ private:
             ImGui::SameLine();
             if (ImGui::Button("Reset Bone Overrides"))
                 deferMainContextAction([this]() { resetBoneOverrides(); });
+            ImGui::SameLine();
+            if (ImGui::Button("Reset Shaders"))
+                deferMainContextAction([this]() { resetBoneOverrides(); });
+
+            if (!m_applied_shaders.empty() && ImGui::TreeNode("Active Shaders"))
+            {
+                for (size_t g = 0; g < m_applied_shaders.size(); ++g)
+                {
+                    ImGui::BulletText("Group #%zu: %s", g,
+                                      m_applied_shaders[g].empty() ? "(none)" : m_applied_shaders[g].c_str());
+                }
+                ImGui::TreePop();
+            }
 
             if (m_has_mesh && m_selected_bone >= 0 && m_selected_bone < m_mesh.getBonesCount())
             {
@@ -879,6 +1069,11 @@ private:
         if (m_has_mesh)
         {
             active_files.insert(m_mesh_name);
+            for (const std::string& sh : m_applied_shaders)
+            {
+                if (!sh.empty())
+                    active_files.insert(sh);
+            }
             for (const MatRefInfo& mr : m_mat_refs)
             {
                 if (!mr.shader_file.empty())
@@ -895,40 +1090,61 @@ private:
 
         if (ImGui::CollapsingHeader("Canvas Scene Tree", ImGuiTreeNodeFlags_DefaultOpen))
         {
-            if (m_has_mesh && ImGui::TreeNodeEx("ActiveMeshNode", ImGuiTreeNodeFlags_DefaultOpen, "[RMS] %s", m_mesh_name.c_str()))
+            if (m_has_mesh)
             {
-                for (int g = 0; g < m_mesh.getGroupsCount(); ++g)
+                const ImGuiTreeNodeFlags mesh_flags =
+                    ImGuiTreeNodeFlags_DefaultOpen |
+                    ImGuiTreeNodeFlags_OpenOnArrow |
+                    ImGuiTreeNodeFlags_SpanAvailWidth |
+                    ((m_selected_group < 0) ? ImGuiTreeNodeFlags_Selected : 0);
+                const bool mesh_open = ImGui::TreeNodeEx(
+                    "ActiveMeshNode", mesh_flags, "[RMS] %s", m_mesh_name.c_str());
+                if (ImGui::IsItemClicked())
+                    m_selected_group = -1;
+
+                if (mesh_open)
                 {
-                    const char* gname = m_mesh.getGroupName(g);
-                    const RoxScene::RoxMaterial& mat = m_mesh.getMaterial(g);
-                    ImGui::PushID(g);
-                    if (ImGui::TreeNodeEx("grp", ImGuiTreeNodeFlags_None,
-                                          "Group: %s", (gname && gname[0]) ? gname : "unnamed"))
+                    for (int g = 0; g < m_mesh.getGroupsCount(); ++g)
                     {
-                        ImGui::TextColored(ImVec4(0.86f, 0.60f, 0.96f, 1.0f),
-                                           "[MAT] %s", mat.getName() ? mat.getName() : "default");
-                        if (g < static_cast<int>(m_mat_refs.size()) && !m_mat_refs[g].shader_file.empty())
+                        const char* gname = m_mesh.getGroupName(g);
+                        const RoxScene::RoxMaterial& mat = m_mesh.getMaterial(g);
+                        const bool gsel = (g == m_selected_group);
+                        ImGui::PushID(g);
+                        const bool gopen = ImGui::TreeNodeEx(
+                            "grp",
+                            gsel ? (ImGuiTreeNodeFlags_Selected | ImGuiTreeNodeFlags_OpenOnArrow)
+                                 : ImGuiTreeNodeFlags_OpenOnArrow,
+                            "Group: %s", (gname && gname[0]) ? gname : "unnamed");
+                        if (ImGui::IsItemClicked())
+                            m_selected_group = g;
+
+                        if (gopen)
                         {
-                            ImGui::TextColored(ImVec4(0.95f, 0.68f, 0.30f, 1.0f),
-                                               "[RSH] %s", m_mat_refs[g].shader_file.c_str());
+                            ImGui::TextColored(ImVec4(0.86f, 0.60f, 0.96f, 1.0f),
+                                               "[MAT] %s", mat.getName() ? mat.getName() : "default");
+                            if (g < static_cast<int>(m_applied_shaders.size()) && !m_applied_shaders[g].empty())
+                            {
+                                ImGui::TextColored(ImVec4(0.95f, 0.68f, 0.30f, 1.0f),
+                                                   "[RSH] %s", m_applied_shaders[g].c_str());
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::PopID();
+                    }
+
+                    if (m_mesh.getBonesCount() > 0 && ImGui::TreeNodeEx("Skeleton", ImGuiTreeNodeFlags_DefaultOpen,
+                                                                        "Skeleton (%d bones)", m_mesh.getBonesCount()))
+                    {
+                        const RoxRender::RoxSkeleton& sk = m_mesh.getSkeleton();
+                        for (int i = 0; i < sk.getBonesCount(); ++i)
+                        {
+                            if (sk.getBoneParentIdx(i) < 0)
+                                drawBoneNodeRecursive(sk, i);
                         }
                         ImGui::TreePop();
                     }
-                    ImGui::PopID();
-                }
-
-                if (m_mesh.getBonesCount() > 0 && ImGui::TreeNodeEx("Skeleton", ImGuiTreeNodeFlags_DefaultOpen,
-                                                                    "Skeleton (%d bones)", m_mesh.getBonesCount()))
-                {
-                    const RoxRender::RoxSkeleton& sk = m_mesh.getSkeleton();
-                    for (int i = 0; i < sk.getBonesCount(); ++i)
-                    {
-                        if (sk.getBoneParentIdx(i) < 0)
-                            drawBoneNodeRecursive(sk, i);
-                    }
                     ImGui::TreePop();
                 }
-                ImGui::TreePop();
             }
 
             if (m_has_anim && ImGui::TreeNodeEx("ActiveAnimNode", ImGuiTreeNodeFlags_DefaultOpen, "[RAN] %s", m_anim_name.c_str()))
@@ -962,6 +1178,18 @@ private:
 
         if (ImGui::CollapsingHeader("Included Resource Files", ImGuiTreeNodeFlags_DefaultOpen))
         {
+            if (ImGui::SmallButton("Import..."))
+                deferMainContextAction([this]() { triggerImportDialog(RoxViewer::ImportFilterMode::AllRox); });
+            ImGui::SameLine();
+            if (ImGui::SmallButton(".rms"))
+                deferMainContextAction([this]() { triggerImportDialog(RoxViewer::ImportFilterMode::RmsOnly); });
+            ImGui::SameLine();
+            if (ImGui::SmallButton(".rsh"))
+                deferMainContextAction([this]() { triggerImportDialog(RoxViewer::ImportFilterMode::RshOnly); });
+            ImGui::SameLine();
+            if (ImGui::SmallButton(".ran"))
+                deferMainContextAction([this]() { triggerImportDialog(RoxViewer::ImportFilterMode::RanOnly); });
+
             ImGui::SetNextItemWidth(-1.0f);
             ImGui::InputTextWithHint("##ran_filter", "Filter files...", m_filter, sizeof(m_filter));
 
@@ -987,7 +1215,14 @@ private:
                                 onViewerFrameSelection();
                             });
                         }
-                    });
+                        else if (entry.kind == RoxViewer::FileKind::Rsh)
+                        {
+                            deferMainContextAction([this, path]() {
+                                applyShaderToActiveMesh(path, m_selected_group < 0, false);
+                            });
+                        }
+                    },
+                    true);
             }
             ImGui::EndChild();
         }
@@ -995,7 +1230,7 @@ private:
 
     const char* getViewerHelpText() const override
     {
-        return "RAN Animation Turntable: Click any .ran clip to switch animations, click any bone in Skeleton Tree to inspect or pose with ImGuizmo.";
+        return "RAN Animation Turntable: Click .ran to play clip, .rms to swap rig, .rsh to apply shader, or Ctrl+O to import external assets with auto-imported companions.";
     }
 
     RoxScene::RoxMesh m_mesh;
@@ -1003,6 +1238,7 @@ private:
     std::string m_mesh_name;
     std::string m_anim_name;
     std::vector<MatRefInfo> m_mat_refs;
+    std::vector<std::string> m_applied_shaders;
     std::vector<RoxViewer::FileEntry> m_available_clips;
     RanFileSummary m_ran_summary;
 
@@ -1022,10 +1258,13 @@ private:
     bool m_show_skeleton;
     bool m_skeleton_xray;
     int m_selected_bone;
+    int m_selected_group;
     GizmoTarget m_gizmo_target;
     bool m_bone_additive;
     RoxMath::Vector3 m_bone_override_pos;
     RoxMath::Vector3 m_bone_override_euler_deg;
+    RoxViewer::ImportResult m_last_mesh_import;
+    bool m_has_last_mesh_import;
     char m_filter[128];
 };
 
