@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
+
+# Default macOS deployment target before project() so compiler checks match rox-engine.
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
+endif()
+
 project(cube_test CXX)
 
 # ====== Set C++ Standard ======
@@ -22,13 +28,41 @@ endif()
 # ====== Set Rox Engine Build Path (Early Definition) ======
 set(ROX_ENGINE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine" CACHE PATH "Path to rox-engine source directory")
 if(NOT DEFINED ROX_ENGINE_BUILD_PATH)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
-        set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
-    elseif(EXISTS "${ROX_ENGINE_PATH}/build")
-        set(_default_rox_build "${ROX_ENGINE_PATH}/build")
-    else()
-        set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+    set(_rox_cfg_lower "debug")
+    if(CMAKE_BUILD_TYPE)
+        string(TOLOWER "${CMAKE_BUILD_TYPE}" _rox_cfg_lower)
     endif()
+
+    set(_rox_is_universal FALSE)
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        list(LENGTH CMAKE_OSX_ARCHITECTURES _rox_arch_count)
+        if(_rox_arch_count GREATER 1)
+            set(_rox_is_universal TRUE)
+        endif()
+    endif()
+
+    set(_rox_build_candidates "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+    if(_rox_is_universal)
+        list(APPEND _rox_build_candidates
+            "${ROX_ENGINE_PATH}/build/macos-universal-${_rox_cfg_lower}"
+            "${ROX_ENGINE_PATH}/build/macos-universal-release"
+            "${ROX_ENGINE_PATH}/build/macos-universal-debug"
+        )
+    endif()
+    list(APPEND _rox_build_candidates
+        "${ROX_ENGINE_PATH}/build/${_rox_cfg_lower}"
+        "${ROX_ENGINE_PATH}/build/debug"
+        "${ROX_ENGINE_PATH}/build/release"
+        "${ROX_ENGINE_PATH}/build"
+    )
+
+    set(_default_rox_build "${CMAKE_CURRENT_SOURCE_DIR}/../../rox-engine-build")
+    foreach(_cand IN LISTS _rox_build_candidates)
+        if(EXISTS "${_cand}/lib" OR EXISTS "${_cand}/RoxEnginePlatformDeps.cmake")
+            set(_default_rox_build "${_cand}")
+            break()
+        endif()
+    endforeach()
     set(ROX_ENGINE_BUILD_PATH "${_default_rox_build}" CACHE PATH "Path to rox-engine build directory")
 endif()
 
@@ -257,19 +291,27 @@ else()
         )
     endif()
 
-    # macOS-specific frameworks
+    # macOS-specific frameworks & shader transpiler libs
     if(PLATFORM_MACOS)
-        find_library(COCOA_FRAMEWORK Cocoa)
-        find_library(OPENGL_FRAMEWORK OpenGL)
-        find_library(IOKIT_FRAMEWORK IOKit)
-        find_library(COREVIDEO_FRAMEWORK CoreVideo)
-
-        target_link_libraries(${PROJECT_NAME} PRIVATE
-            ${COCOA_FRAMEWORK}
-            ${OPENGL_FRAMEWORK}
-            ${IOKIT_FRAMEWORK}
-            ${COREVIDEO_FRAMEWORK}
-        )
+        if(EXISTS "${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            include("${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            if(ROX_ENGINE_PLATFORM_LIBS)
+                target_link_libraries(${PROJECT_NAME} PRIVATE ${ROX_ENGINE_PLATFORM_LIBS})
+            endif()
+        else()
+            find_library(COCOA_FRAMEWORK Cocoa)
+            find_library(QUARTZCORE_FRAMEWORK QuartzCore)
+            find_library(METAL_FRAMEWORK Metal)
+            find_library(COREGRAPHICS_FRAMEWORK CoreGraphics)
+            find_library(FOUNDATION_FRAMEWORK Foundation)
+            target_link_libraries(${PROJECT_NAME} PRIVATE
+                ${COCOA_FRAMEWORK}
+                ${QUARTZCORE_FRAMEWORK}
+                ${METAL_FRAMEWORK}
+                ${COREGRAPHICS_FRAMEWORK}
+                ${FOUNDATION_FRAMEWORK}
+            )
+        endif()
         set_target_properties(${PROJECT_NAME} PROPERTIES
             BUILD_RPATH "${ROX_LIB_DIR}"
             INSTALL_RPATH "@executable_path/../lib"

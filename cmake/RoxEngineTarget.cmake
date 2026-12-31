@@ -4,15 +4,37 @@ include_guard(GLOBAL)
 set(ROX_ENGINE_PATH "${CMAKE_SOURCE_DIR}/../rox-engine" CACHE PATH "Path to rox-engine source directory")
 
 if(NOT DEFINED ROX_ENGINE_BUILD_PATH)
-    set(_rox_build_candidates
-        "${CMAKE_SOURCE_DIR}/../rox-engine-build"
-        "${ROX_ENGINE_PATH}/build"
+    set(_rox_cfg_lower "debug")
+    if(CMAKE_BUILD_TYPE)
+        string(TOLOWER "${CMAKE_BUILD_TYPE}" _rox_cfg_lower)
+    endif()
+
+    set(_rox_is_universal FALSE)
+    if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        list(LENGTH CMAKE_OSX_ARCHITECTURES _rox_arch_count)
+        if(_rox_arch_count GREATER 1)
+            set(_rox_is_universal TRUE)
+        endif()
+    endif()
+
+    set(_rox_build_candidates "${CMAKE_SOURCE_DIR}/../rox-engine-build")
+    if(_rox_is_universal)
+        list(APPEND _rox_build_candidates
+            "${ROX_ENGINE_PATH}/build/macos-universal-${_rox_cfg_lower}"
+            "${ROX_ENGINE_PATH}/build/macos-universal-release"
+            "${ROX_ENGINE_PATH}/build/macos-universal-debug"
+        )
+    endif()
+    list(APPEND _rox_build_candidates
+        "${ROX_ENGINE_PATH}/build/${_rox_cfg_lower}"
         "${ROX_ENGINE_PATH}/build/debug"
         "${ROX_ENGINE_PATH}/build/release"
+        "${ROX_ENGINE_PATH}/build"
     )
+
     set(_default_rox_build "${ROX_ENGINE_PATH}/build")
     foreach(_cand IN LISTS _rox_build_candidates)
-        if(EXISTS "${_cand}")
+        if(EXISTS "${_cand}/lib" OR EXISTS "${_cand}/RoxEnginePlatformDeps.cmake")
             set(_default_rox_build "${_cand}")
             break()
         endif()
@@ -124,16 +146,25 @@ if(NOT TARGET rox::engine)
             Threads::Threads
         )
     elseif(ROX_PLATFORM_MACOS)
-        find_library(COCOA_FRAMEWORK Cocoa)
-        find_library(OPENGL_FRAMEWORK OpenGL)
-        find_library(IOKIT_FRAMEWORK IOKit)
-        find_library(COREVIDEO_FRAMEWORK CoreVideo)
-        target_link_libraries(rox_engine_interface INTERFACE
-            ${COCOA_FRAMEWORK}
-            ${OPENGL_FRAMEWORK}
-            ${IOKIT_FRAMEWORK}
-            ${COREVIDEO_FRAMEWORK}
-        )
+        if(EXISTS "${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            include("${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            if(ROX_ENGINE_PLATFORM_LIBS)
+                target_link_libraries(rox_engine_interface INTERFACE ${ROX_ENGINE_PLATFORM_LIBS})
+            endif()
+        else()
+            find_library(COCOA_FRAMEWORK Cocoa)
+            find_library(QUARTZCORE_FRAMEWORK QuartzCore)
+            find_library(METAL_FRAMEWORK Metal)
+            find_library(COREGRAPHICS_FRAMEWORK CoreGraphics)
+            find_library(FOUNDATION_FRAMEWORK Foundation)
+            target_link_libraries(rox_engine_interface INTERFACE
+                ${COCOA_FRAMEWORK}
+                ${QUARTZCORE_FRAMEWORK}
+                ${METAL_FRAMEWORK}
+                ${COREGRAPHICS_FRAMEWORK}
+                ${FOUNDATION_FRAMEWORK}
+            )
+        endif()
     endif()
 endif()
 
