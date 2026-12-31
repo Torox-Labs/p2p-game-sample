@@ -1,4 +1,4 @@
-add_library(rox_viewer_common STATIC
+set(ROX_VIEWER_COMMON_SOURCES
     include/rox_viewer/ImGuiRoxBackend.h
     include/rox_viewer/NativeToolWindow.h
     include/rox_viewer/OrbitCamera.h
@@ -12,8 +12,6 @@ add_library(rox_viewer_common STATIC
     include/rox_viewer/FileDialog.h
     include/rox_viewer/ViewerAppBase.h
 
-    src/ImGuiRoxBackend.cpp
-    src/NativeToolWindow.cpp
     src/OrbitCamera.cpp
     src/GizmoHelper.cpp
     src/TurntableGrid.cpp
@@ -25,6 +23,25 @@ add_library(rox_viewer_common STATIC
     src/FileDialog.cpp
     src/ViewerAppBase.cpp
 )
+
+if(APPLE)
+    list(APPEND ROX_VIEWER_COMMON_SOURCES
+        src/ImGuiRoxBackend_metal.mm
+        src/NativeToolWindow_macos.mm
+    )
+    set_source_files_properties(
+        src/ImGuiRoxBackend_metal.mm
+        src/NativeToolWindow_macos.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+    )
+else()
+    list(APPEND ROX_VIEWER_COMMON_SOURCES
+        src/ImGuiRoxBackend.cpp
+        src/NativeToolWindow.cpp
+    )
+endif()
+
+add_library(rox_viewer_common STATIC ${ROX_VIEWER_COMMON_SOURCES})
 
 target_include_directories(rox_viewer_common PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

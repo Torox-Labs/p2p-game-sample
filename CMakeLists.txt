@@ -7,6 +7,10 @@ endif()
 
 project(p2p_game_sample LANGUAGES C CXX)
 
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -20,19 +24,13 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 include(RoxEngineTarget)
 
-if(APPLE)
-    option(P2P_BUILD_VIEWERS "Build ImGui turntable viewers (common/rms/ran)" OFF)
-else()
-    option(P2P_BUILD_VIEWERS "Build ImGui turntable viewers (common/rms/ran)" ON)
-endif()
+option(P2P_BUILD_VIEWERS "Build ImGui turntable viewers (common/rms/ran)" ON)
 
 if(P2P_BUILD_VIEWERS)
     include(ViewerDeps)
     add_subdirectory(common)
     add_subdirectory(rms_turntable)
     add_subdirectory(ran_turntable)
-elseif(APPLE)
-    message(STATUS "macOS: P2P_BUILD_VIEWERS=OFF (skipping OpenGL3/Win32/X11 viewers; building tps_shooter and cube_test)")
 endif()
 
 add_subdirectory(tps_shooter)

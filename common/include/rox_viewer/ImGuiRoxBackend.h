@@ -23,6 +23,11 @@ public:
     void newFrame(unsigned int dt_ms, unsigned int win_w, unsigned int win_h);
     void renderDrawData();
 
+#ifdef __APPLE__
+    void newFrameMetal(unsigned int dt_ms, unsigned int win_w, unsigned int win_h, void* mtl_render_pass_desc);
+    void renderDrawDataMetal(void* mtl_command_buffer, void* mtl_render_command_encoder);
+#endif
+
     void onMouseMove(int x, int y);
     void onMouseButton(::RoxInput::MOUSE_BOTTON button, bool pressed);
     void onMouseScroll(int dx, int dy);

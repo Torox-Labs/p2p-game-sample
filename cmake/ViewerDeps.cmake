@@ -12,23 +12,41 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(imgui)
 
 if(NOT TARGET imgui_docking)
-    add_library(imgui_docking STATIC
+    set(_imgui_sources
         "${imgui_SOURCE_DIR}/imgui.cpp"
         "${imgui_SOURCE_DIR}/imgui_draw.cpp"
         "${imgui_SOURCE_DIR}/imgui_tables.cpp"
         "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
-        "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp"
     )
+    if(APPLE)
+        list(APPEND _imgui_sources "${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm")
+        set_source_files_properties("${imgui_SOURCE_DIR}/backends/imgui_impl_metal.mm"
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+        )
+    else()
+        list(APPEND _imgui_sources "${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp")
+    endif()
+
+    add_library(imgui_docking STATIC ${_imgui_sources})
     target_include_directories(imgui_docking PUBLIC
         "${imgui_SOURCE_DIR}"
         "${imgui_SOURCE_DIR}/backends"
     )
     # Uses built-in imgui_impl_opengl3_loader.h (dlopen libGL.so.1 on Linux, opengl32 on Windows)
+    # and native Metal backend (imgui_impl_metal.mm) on macOS.
     if(WIN32)
         target_link_libraries(imgui_docking PUBLIC opengl32)
     elseif(APPLE)
-        find_library(OPENGL_FRAMEWORK OpenGL REQUIRED)
-        target_link_libraries(imgui_docking PUBLIC ${OPENGL_FRAMEWORK})
+        find_library(METAL_FRAMEWORK Metal REQUIRED)
+        find_library(QUARTZCORE_FRAMEWORK QuartzCore REQUIRED)
+        find_library(FOUNDATION_FRAMEWORK Foundation REQUIRED)
+        find_library(COCOA_FRAMEWORK Cocoa REQUIRED)
+        target_link_libraries(imgui_docking PUBLIC
+            ${METAL_FRAMEWORK}
+            ${QUARTZCORE_FRAMEWORK}
+            ${FOUNDATION_FRAMEWORK}
+            ${COCOA_FRAMEWORK}
+        )
     elseif(UNIX AND NOT APPLE)
         target_link_libraries(imgui_docking PUBLIC ${CMAKE_DL_LIBS})
     endif()
