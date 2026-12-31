@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
+
+# Default macOS deployment target before project() so compiler checks match rox-engine.
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS deployment version")
+endif()
+
 project(p2p_game_sample LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -25,6 +31,8 @@ if(P2P_BUILD_VIEWERS)
     add_subdirectory(common)
     add_subdirectory(rms_turntable)
     add_subdirectory(ran_turntable)
+elseif(APPLE)
+    message(STATUS "macOS: P2P_BUILD_VIEWERS=OFF (skipping OpenGL3/Win32/X11 viewers; building tps_shooter and cube_test)")
 endif()
 
 add_subdirectory(tps_shooter)

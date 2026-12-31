@@ -1,0 +1,70 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "Debug",
+      "description": "Default Debug build against rox-engine/build/debug",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ROX_ENGINE_BUILD_PATH": "${sourceDir}/../rox-engine/build/debug"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release",
+      "description": "Release build against rox-engine/build/release",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ROX_ENGINE_BUILD_PATH": "${sourceDir}/../rox-engine/build/release"
+      }
+    },
+    {
+      "name": "macos-universal-debug",
+      "displayName": "macOS Universal2 Debug (x86_64 + arm64)",
+      "description": "Universal2 Debug build targeting both Intel and Apple Silicon Macs",
+      "binaryDir": "${sourceDir}/build/macos-universal-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_OSX_ARCHITECTURES": "x86_64;arm64",
+        "ROX_ENGINE_BUILD_PATH": "${sourceDir}/../rox-engine/build/macos-universal-debug"
+      }
+    },
+    {
+      "name": "macos-universal-release",
+      "displayName": "macOS Universal2 Release (x86_64 + arm64)",
+      "description": "Universal2 Release build targeting both Intel and Apple Silicon Macs",
+      "binaryDir": "${sourceDir}/build/macos-universal-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "x86_64;arm64",
+        "ROX_ENGINE_BUILD_PATH": "${sourceDir}/../rox-engine/build/macos-universal-release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "macos-universal-debug",
+      "configurePreset": "macos-universal-debug"
+    },
+    {
+      "name": "macos-universal-release",
+      "configurePreset": "macos-universal-release"
+    }
+  ]
+}
