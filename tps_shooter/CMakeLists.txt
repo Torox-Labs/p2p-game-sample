@@ -257,19 +257,27 @@ else()
         )
     endif()
 
-    # macOS-specific frameworks
+    # macOS-specific frameworks & shader transpiler libs
     if(PLATFORM_MACOS)
-        find_library(COCOA_FRAMEWORK Cocoa)
-        find_library(OPENGL_FRAMEWORK OpenGL)
-        find_library(IOKIT_FRAMEWORK IOKit)
-        find_library(COREVIDEO_FRAMEWORK CoreVideo)
-
-        target_link_libraries(${PROJECT_NAME} PRIVATE
-            ${COCOA_FRAMEWORK}
-            ${OPENGL_FRAMEWORK}
-            ${IOKIT_FRAMEWORK}
-            ${COREVIDEO_FRAMEWORK}
-        )
+        if(EXISTS "${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            include("${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            if(ROX_ENGINE_PLATFORM_LIBS)
+                target_link_libraries(${PROJECT_NAME} PRIVATE ${ROX_ENGINE_PLATFORM_LIBS})
+            endif()
+        else()
+            find_library(COCOA_FRAMEWORK Cocoa)
+            find_library(QUARTZCORE_FRAMEWORK QuartzCore)
+            find_library(METAL_FRAMEWORK Metal)
+            find_library(COREGRAPHICS_FRAMEWORK CoreGraphics)
+            find_library(FOUNDATION_FRAMEWORK Foundation)
+            target_link_libraries(${PROJECT_NAME} PRIVATE
+                ${COCOA_FRAMEWORK}
+                ${QUARTZCORE_FRAMEWORK}
+                ${METAL_FRAMEWORK}
+                ${COREGRAPHICS_FRAMEWORK}
+                ${FOUNDATION_FRAMEWORK}
+            )
+        endif()
         set_target_properties(${PROJECT_NAME} PROPERTIES
             BUILD_RPATH "${ROX_LIB_DIR}"
             INSTALL_RPATH "@executable_path/../lib"

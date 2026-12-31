@@ -13,11 +13,20 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 include(RoxEngineTarget)
-include(ViewerDeps)
 
-add_subdirectory(common)
-add_subdirectory(rms_turntable)
-add_subdirectory(ran_turntable)
+if(APPLE)
+    option(P2P_BUILD_VIEWERS "Build ImGui turntable viewers (common/rms/ran)" OFF)
+else()
+    option(P2P_BUILD_VIEWERS "Build ImGui turntable viewers (common/rms/ran)" ON)
+endif()
+
+if(P2P_BUILD_VIEWERS)
+    include(ViewerDeps)
+    add_subdirectory(common)
+    add_subdirectory(rms_turntable)
+    add_subdirectory(ran_turntable)
+endif()
+
 add_subdirectory(tps_shooter)
 
 option(P2P_BUILD_CUBE_TEST "Build legacy cube_test_cmake sample" ON)

@@ -12,7 +12,7 @@ if(NOT DEFINED ROX_ENGINE_BUILD_PATH)
     )
     set(_default_rox_build "${ROX_ENGINE_PATH}/build")
     foreach(_cand IN LISTS _rox_build_candidates)
-        if(EXISTS "${_cand}")
+        if(EXISTS "${_cand}/lib" OR EXISTS "${_cand}/RoxEnginePlatformDeps.cmake")
             set(_default_rox_build "${_cand}")
             break()
         endif()
@@ -124,16 +124,25 @@ if(NOT TARGET rox::engine)
             Threads::Threads
         )
     elseif(ROX_PLATFORM_MACOS)
-        find_library(COCOA_FRAMEWORK Cocoa)
-        find_library(OPENGL_FRAMEWORK OpenGL)
-        find_library(IOKIT_FRAMEWORK IOKit)
-        find_library(COREVIDEO_FRAMEWORK CoreVideo)
-        target_link_libraries(rox_engine_interface INTERFACE
-            ${COCOA_FRAMEWORK}
-            ${OPENGL_FRAMEWORK}
-            ${IOKIT_FRAMEWORK}
-            ${COREVIDEO_FRAMEWORK}
-        )
+        if(EXISTS "${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            include("${ROX_ENGINE_BUILD_PATH}/RoxEnginePlatformDeps.cmake")
+            if(ROX_ENGINE_PLATFORM_LIBS)
+                target_link_libraries(rox_engine_interface INTERFACE ${ROX_ENGINE_PLATFORM_LIBS})
+            endif()
+        else()
+            find_library(COCOA_FRAMEWORK Cocoa)
+            find_library(QUARTZCORE_FRAMEWORK QuartzCore)
+            find_library(METAL_FRAMEWORK Metal)
+            find_library(COREGRAPHICS_FRAMEWORK CoreGraphics)
+            find_library(FOUNDATION_FRAMEWORK Foundation)
+            target_link_libraries(rox_engine_interface INTERFACE
+                ${COCOA_FRAMEWORK}
+                ${QUARTZCORE_FRAMEWORK}
+                ${METAL_FRAMEWORK}
+                ${COREGRAPHICS_FRAMEWORK}
+                ${FOUNDATION_FRAMEWORK}
+            )
+        endif()
     endif()
 endif()
 
